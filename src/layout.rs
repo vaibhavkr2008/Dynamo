@@ -1,0 +1,1748 @@
+use crate::{
+    calls::CallAction,
+    config::{Settings, Theme},
+    drawing::{Canvas, Rect},
+    lyrics::Lyrics,
+    performance::Metrics,
+    system::{Command, DeviceBattery, Snapshot},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Now,
+    Inbox,
+    Tools,
+    Apps,
+    Calls,
+    Outputs,
+    Bluetooth,
+    Downloads,
+}
+
+#[derive(Clone)]
+pub enum Action {
+    Page(Page),
+    Step(i32),
+    Settings,
+    Command(Command),
+    Volume(Rect),
+    Seek(Rect),
+    Launch(String),
+    Notice(String),
+    OpenCall(usize),
+    TimerStart(u32),
+    TimerPause,
+    TimerReset,
+    StopwatchToggle,
+    StopwatchReset,
+    NotificationAccess,
+    OpenDownloads,
+    AddPin,
+    PickBattery(String),
+    ToggleLyrics,
+    LyricStep(i32),
+    LyricOffset(i32),
+    GameToggle,
+}
+
+pub struct Hit {
+    pub rect: Rect,
+    pub action: Action,
+}
+
+pub struct View<'a> {
+    pub settings: &'a Settings,
+    pub data: &'a Snapshot,
+    pub page: Page,
+    pub index: usize,
+    pub clock: &'a str,
+    pub timer: &'a str,
+    pub timer_running: bool,
+    pub timer_active: bool,
+    pub stopwatch: &'a str,
+    pub stopwatch_running: bool,
+    pub call_duration: &'a str,
+    pub pointer: (f32, f32),
+    pub lyrics: &'a Lyrics,
+    pub lyrics_visible: bool,
+    pub lyrics_sideways: bool,
+    pub lyric_index: usize,
+    pub lyric_scroll: f32,
+    pub lyric_offset: i32,
+    pub phase: f32,
+    pub disc_angle: f32,
+    pub gaming: bool,
+    pub game: &'a Metrics,
+}
+
+impl View<'_> {
+    const HEADER: f32 = 95.0;
+    const LYRICS_WIDTH: f32 = 340.0;
+
+    pub fn compact_width(&self) -> f32 {
+        let extra = if self.headset().is_some() { 55.0 } else { 0.0 };
+        if self.inline_lyrics() {
+            let line_width = self
+                .lyrics
+                .lines()
+                .get(self.lyric_index)
+                .map(|line| line.text.chars().count() as f32 * 7.4 + 30.0)
+                .unwrap_or(330.0)
+                .clamp(300.0, 560.0);
+            280.0 + extra + line_width
+        } else if self.data.media.playing || !self.data.calls.is_empty() || self.timer_active {
+            280.0 + extra
+        } else {
+            216.0 + extra
+        }
+    }
+
+    pub fn inline_lyrics(&self) -> bool {
+        self.settings.lyrics_layout == "Bar"
+            && self.settings.lyrics_enabled
+            && self.lyrics_visible
+            && self.data.media.playing
+            && !self.lyrics.lines().is_empty()
+            && self.data.calls.is_empty()
+            && !self.timer_active
+    }
+
+    pub fn lyrics_panel(&self) -> bool {
+        self.lyrics_visible && self.settings.lyrics_layout != "Bar"
+    }
+
+    fn now_height(&self) -> f32 {
+        Self::HEADER
+            + if self.settings.media { 158.0 } else { 0.0 }
+            + if self.settings.audio { 89.0 } else { 0.0 }
+            + 12.0
+    }
+
+    pub fn expanded_width(&self) -> f32 {
+        if self.gaming {
+            580.0
+        } else if self.page == Page::Now && self.lyrics_panel() && self.lyrics_sideways {
+            self.settings.width as f32 + Self::LYRICS_WIDTH
+        } else {
+            self.settings.width as f32
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        if self.gaming {
+            return 332.0;
+        }
+        let height = match self.page {
+            Page::Now => {
+                let base = self.now_height();
+                if self.lyrics_panel() {
+                    if self.lyrics_sideways {
+                        base.max(335.0)
+                    } else {
+                        base + 258.0
+                    }
+                } else {
+                    base
+                }
+            }
+            Page::Inbox => {
+                if self.data.notifications.is_empty() {
+                    254.0
+                } else {
+                    Self::HEADER
+                        + self.rows(self.data.notifications.len(), 3) as f32 * 76.0
+                        + if self.data.notifications.len() > 3 {
+                            42.0
+                        } else {
+                            14.0
+                        }
+                }
+            }
+            Page::Tools => {
+                Self::HEADER
+                    + if self.settings.timer { 164.0 } else { 0.0 }
+                    + if self.settings.bluetooth || self.settings.downloads {
+                        74.0
+                    } else {
+                        0.0
+                    }
+                    + if self.settings.gaming_overlay {
+                        43.0
+                    } else {
+                        0.0
+                    }
+                    + 13.0
+            }
+            Page::Apps => {
+                Self::HEADER
+                    + self
+                        .rows(self.settings.pinned.len() + 1, 6)
+                        .div_ceil(2)
+                        .max(1) as f32
+                        * 62.0
+                    + if self.settings.pinned.len() >= 6 {
+                        42.0
+                    } else {
+                        13.0
+                    }
+            }
+            Page::Calls => 258.0,
+            Page::Outputs => self.list_height(self.data.audio.devices.len()),
+            Page::Bluetooth => self.list_height(self.data.bluetooth.len()) + 25.0,
+            Page::Downloads => self.list_height(self.data.downloads.len()),
+        };
+        height
+            + if self.data.message.is_empty() {
+                0.0
+            } else {
+                24.0
+            }
+    }
+
+    fn rows(&self, count: usize, per_page: usize) -> usize {
+        let pages = count.div_ceil(per_page);
+        count
+            .saturating_sub(self.index.min(pages.saturating_sub(1)) * per_page)
+            .min(per_page)
+    }
+
+    fn list_height(&self, count: usize) -> f32 {
+        Self::HEADER
+            + self.rows(count, 4).max(1) as f32 * 45.0
+            + if count > 4 { 82.0 } else { 50.0 }
+    }
+
+    pub fn headset(&self) -> Option<&DeviceBattery> {
+        if !self.settings.bluetooth {
+            return None;
+        }
+        if let Some(device) = self.data.bluetooth.iter().find(|device| {
+            device
+                .name
+                .eq_ignore_ascii_case(&self.settings.preferred_battery_device)
+        }) {
+            return Some(device);
+        }
+        let output = self.data.audio.output.name.to_lowercase();
+        self.data
+            .bluetooth
+            .iter()
+            .find(|device| output.contains(&device.name.to_lowercase()))
+            .or_else(|| {
+                self.data
+                    .bluetooth
+                    .iter()
+                    .find(|device| device.audio_device)
+            })
+            .or_else(|| self.data.bluetooth.first())
+    }
+
+    pub fn draw(&self, c: &Canvas, w: f32, h: f32, expanded: bool) -> Vec<Hit> {
+        let t = Theme::from_settings(self.settings);
+        let radius = if h <= 55.0 {
+            h / 2.0
+        } else if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
+            21.0
+        } else {
+            27.0
+        };
+        let r = Rect::new(0.8, 0.8, w - 1.6, h - 1.6);
+        if let Some(gradient) = t.gradient {
+            c.gradient(
+                r,
+                radius,
+                gradient,
+                if self.settings.live_gradient {
+                    self.phase
+                } else {
+                    0.0
+                },
+                t.border,
+            );
+        } else {
+            c.rounded(r, radius, t.background, Some(t.border));
+        }
+        let mut hits = Vec::new();
+        if !expanded {
+            self.compact(c, t, w, h);
+            return hits;
+        }
+        if self.gaming {
+            self.game_panel(c, t, w, h, &mut hits);
+            return hits;
+        }
+        let side = self.page == Page::Now && self.lyrics_panel() && self.lyrics_sideways;
+        let body_w = w.min(self.settings.width as f32);
+        self.header(c, t, body_w, &mut hits);
+        match self.page {
+            Page::Now => {
+                self.now(c, t, body_w, &mut hits);
+                if self.lyrics_panel() {
+                    let lyric_rect = if side {
+                        Rect::new(body_w + 3.0, 12.0, w - body_w - 15.0, h - 24.0)
+                    } else {
+                        Rect::new(12.0, self.now_height() - 3.0, w - 24.0, 244.0)
+                    };
+                    self.lyric_panel(c, t, lyric_rect, &mut hits);
+                }
+            }
+            Page::Inbox => self.inbox(c, t, body_w, &mut hits),
+            Page::Tools => self.tools(c, t, body_w, &mut hits),
+            Page::Apps => self.apps(c, t, body_w, &mut hits),
+            Page::Calls => self.calls(c, t, body_w, &mut hits),
+            Page::Outputs => self.outputs(c, t, body_w, &mut hits),
+            Page::Bluetooth => self.bluetooth(c, t, body_w, &mut hits),
+            Page::Downloads => self.downloads(c, t, body_w, &mut hits),
+        }
+        if !self.data.message.is_empty() {
+            c.text(
+                &self.data.message,
+                Rect::new(14.0, self.height() - 25.0, body_w - 28.0, 21.0),
+                12.0,
+                t.danger,
+                true,
+                true,
+            );
+        }
+        hits
+    }
+
+    fn compact(&self, c: &Canvas, t: Theme, w: f32, h: f32) {
+        let y = ((h - 44.0) / 2.0).clamp(0.0, 6.0);
+        let right = if let Some(device) = self.headset() {
+            device_icon(c, device, w - 56.0, y + 13.0, t);
+            c.text(
+                &format!("{}%", device.percent),
+                Rect::new(w - 37.0, y + 7.0, 32.0, 30.0),
+                12.5,
+                if device.percent < 25 {
+                    t.danger
+                } else {
+                    t.text
+                },
+                true,
+                true,
+            );
+            66.0
+        } else {
+            11.0
+        };
+        let right =
+            if let Some(percent) = self.data.battery.percent.filter(|_| self.settings.battery) {
+                c.battery(
+                    w - right - 63.0,
+                    y + 15.5,
+                    percent,
+                    self.data.battery.plugged,
+                    t,
+                );
+                c.text(
+                    &format!("{percent}%"),
+                    Rect::new(w - right - 37.0, y + 7.0, 42.0, 30.0),
+                    12.0,
+                    t.muted,
+                    false,
+                    true,
+                );
+                right + 68.0
+            } else {
+                right
+            };
+        let (symbol, text, color) = if let Some(call) = self.data.calls.first() {
+            (
+                "☎",
+                format!(
+                    "{} · {}",
+                    call.app,
+                    if call.incoming {
+                        "Incoming"
+                    } else {
+                        self.call_duration
+                    }
+                ),
+                t.positive,
+            )
+        } else if self.timer_active {
+            ("◷", self.timer.to_owned(), t.accent)
+        } else if self.data.media.playing {
+            ("", self.data.media.title.clone(), t.accent)
+        } else if !self.data.downloads.is_empty() {
+            (
+                "↓",
+                format!("{} downloading", self.data.downloads.len()),
+                t.accent,
+            )
+        } else {
+            ("", self.clock.to_owned(), t.accent)
+        };
+        let playing = self.data.media.playing && self.data.calls.is_empty() && !self.timer_active;
+        if playing {
+            c.disc(
+                Rect::new(10.0, y + 6.0, 32.0, 32.0),
+                t.accent,
+                self.disc_angle,
+            );
+        } else if !symbol.is_empty() {
+            c.text(
+                symbol,
+                Rect::new(10.0, y + 5.0, 31.0, 34.0),
+                21.0,
+                color,
+                true,
+                true,
+            );
+        } else {
+            c.circle(13.0, y + 17.0, 10.0, t.accent);
+        }
+        let left = if playing || !symbol.is_empty() {
+            47.0
+        } else {
+            31.0
+        };
+        let available = (w - right - left - 2.0).max(18.0);
+        if self.inline_lyrics() && available >= 215.0 {
+            let title_width = 120.0f32.min(available * 0.31);
+            c.text(
+                &text,
+                Rect::new(left, y + 5.0, title_width, 34.0),
+                13.5,
+                t.text,
+                true,
+                false,
+            );
+            let separator = left + title_width + 5.0;
+            c.line(
+                separator,
+                y + 12.0,
+                separator,
+                y + 32.0,
+                1.0,
+                with_alpha(t.muted, 100),
+            );
+            let lyric = Rect::new(
+                separator + 10.0,
+                y + 3.0,
+                (w - right - separator - 15.0).max(1.0),
+                38.0,
+            );
+            c.clip(lyric, || {
+                let scroll = self.lyric_scroll;
+                let first = scroll.floor().max(0.0) as usize;
+                for (index, line) in self.lyrics.lines().iter().enumerate().skip(first).take(2) {
+                    let distance = index as f32 - scroll;
+                    let alpha = ((1.0 - distance.abs()).clamp(0.0, 1.0) * 255.0) as u32;
+                    c.text(
+                        if line.text.is_empty() {
+                            "♫"
+                        } else {
+                            &line.text
+                        },
+                        Rect::new(lyric.x, lyric.y + distance * 35.0, lyric.w, lyric.h),
+                        15.0,
+                        with_alpha(t.accent, alpha),
+                        true,
+                        false,
+                    );
+                }
+            });
+            return;
+        }
+        c.text(
+            &text,
+            Rect::new(left, y + 5.0, (w - right - left - 2.0).max(18.0), 34.0),
+            if playing { 14.5 } else { 15.0 },
+            t.text,
+            true,
+            false,
+        );
+    }
+
+    fn header(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let label = if self.data.calls.is_empty() {
+            self.clock
+        } else {
+            "Call active"
+        };
+        c.circle(
+            15.0,
+            18.0,
+            9.0,
+            if self.data.calls.is_empty() {
+                t.accent
+            } else {
+                t.positive
+            },
+        );
+        c.text(
+            label,
+            Rect::new(29.0, 8.0, 116.0, 31.0),
+            15.5,
+            t.text,
+            true,
+            false,
+        );
+        if !self.data.calls.is_empty() {
+            hits.push(Hit {
+                rect: Rect::new(8.0, 6.0, 132.0, 32.0),
+                action: Action::Page(Page::Calls),
+            });
+        }
+        let mut right = w - 51.0;
+        if let Some(percent) = self.data.battery.percent.filter(|_| self.settings.battery) {
+            right -= 62.0;
+            c.battery(right, 20.0, percent, self.data.battery.plugged, t);
+            c.text(
+                &format!("{percent}%"),
+                Rect::new(right + 27.0, 10.0, 35.0, 30.0),
+                12.0,
+                t.muted,
+                false,
+                true,
+            );
+        }
+        if let Some(device) = self.headset() {
+            right -= 66.0;
+            device_icon(c, device, right + 2.0, 17.0, t);
+            c.text(
+                &format!("{}%", device.percent),
+                Rect::new(right + 20.0, 10.0, 42.0, 30.0),
+                12.0,
+                if device.percent < 25 {
+                    t.danger
+                } else {
+                    t.text
+                },
+                true,
+                true,
+            );
+            hits.push(Hit {
+                rect: Rect::new(right, 8.0, 58.0, 32.0),
+                action: Action::Page(Page::Bluetooth),
+            });
+        }
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(w - 39.0, 7.0, 31.0, 32.0),
+            "⚙",
+            Action::Settings,
+            false,
+            None,
+        );
+        let tabw = (w - 24.0) / 4.0;
+        let tabs = [
+            (Page::Now, "Now"),
+            (Page::Inbox, "Inbox"),
+            (Page::Tools, "Tools"),
+            (Page::Apps, "Apps"),
+        ];
+        c.rounded(
+            Rect::new(12.0, 47.0, w - 24.0, 40.0),
+            15.0,
+            0x50101825,
+            None,
+        );
+        for (i, (page, label)) in tabs.into_iter().enumerate() {
+            let active = self.page == page
+                || (page == Page::Now && self.page == Page::Outputs)
+                || (page == Page::Tools && [Page::Bluetooth, Page::Downloads].contains(&self.page));
+            let label = if page == Page::Inbox && !self.data.notifications.is_empty() {
+                format!("Inbox {}", self.data.notifications.len().min(99))
+            } else {
+                label.into()
+            };
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(15.0 + i as f32 * tabw, 50.0, tabw - 6.0, 34.0),
+                &label,
+                Action::Page(page),
+                active,
+                None,
+            );
+        }
+    }
+
+    fn button(
+        &self,
+        c: &Canvas,
+        t: Theme,
+        hits: &mut Vec<Hit>,
+        rect: Rect,
+        label: &str,
+        action: Action,
+        active: bool,
+        color: Option<u32>,
+    ) {
+        let hovered = rect.contains(self.pointer.0, self.pointer.1);
+        let fill = if active {
+            with_alpha(t.accent, 45)
+        } else if hovered {
+            with_alpha(t.accent, 29)
+        } else {
+            0x161e2940
+        };
+        c.rounded(
+            rect,
+            10.0,
+            fill,
+            if active {
+                Some(with_alpha(t.accent, 150))
+            } else {
+                None
+            },
+        );
+        c.text(
+            label,
+            rect,
+            13.0,
+            color.unwrap_or(if active { t.accent } else { t.text }),
+            active,
+            true,
+        );
+        hits.push(Hit { rect, action });
+    }
+
+    fn card(c: &Canvas, t: Theme, rect: Rect) {
+        c.rounded(
+            rect,
+            16.0,
+            with_alpha(t.card, 226),
+            Some(with_alpha(t.border, 130)),
+        );
+    }
+
+    fn now(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let mut y = Self::HEADER;
+        if self.settings.media {
+            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 150.0));
+            c.disc(
+                Rect::new(24.0, y + 10.0, 91.0, 91.0),
+                t.accent,
+                self.disc_angle,
+            );
+            let track = &self.data.media;
+            let available = !track.title.is_empty();
+            c.text(
+                if available {
+                    &track.title
+                } else {
+                    "No media playing"
+                },
+                Rect::new(126.0, y + 6.0, w - 148.0, 32.0),
+                20.0,
+                t.text,
+                true,
+                false,
+            );
+            c.text(
+                if available {
+                    &track.artist
+                } else {
+                    "Open a music app"
+                },
+                Rect::new(126.0, y + 38.0, w - 148.0, 25.0),
+                14.0,
+                t.muted,
+                false,
+                false,
+            );
+            let button_w = (w - 148.0) / 4.0;
+            for (i, (label, action)) in [
+                ("‹‹", Action::Command(Command::Previous)),
+                (
+                    if track.playing { "Ⅱ" } else { "▶" },
+                    Action::Command(Command::PlayPause),
+                ),
+                ("››", Action::Command(Command::Next)),
+                ("Lyrics", Action::ToggleLyrics),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if i == 3 && !self.settings.lyrics_enabled {
+                    continue;
+                }
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(126.0 + i as f32 * button_w, y + 66.0, button_w - 4.0, 32.0),
+                    label,
+                    action,
+                    i == 1 || (i == 3 && self.lyrics_visible),
+                    None,
+                );
+            }
+            let timeline = Rect::new(25.0, y + 105.0, w - 50.0, 22.0);
+            let duration = track.duration_ms;
+            let position = track.position();
+            let ratio = if duration > 0 {
+                (position as f32 / duration as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            c.rounded(
+                Rect::new(timeline.x, timeline.y + 9.0, timeline.w, 5.0),
+                2.5,
+                with_alpha(t.muted, 82),
+                None,
+            );
+            if ratio > 0.0 {
+                c.rounded(
+                    Rect::new(
+                        timeline.x,
+                        timeline.y + 9.0,
+                        (timeline.w * ratio).max(2.0),
+                        5.0,
+                    ),
+                    2.5,
+                    t.accent,
+                    None,
+                );
+            }
+            if duration > 0 {
+                hits.push(Hit {
+                    rect: timeline,
+                    action: Action::Seek(timeline),
+                });
+            }
+            c.text(
+                &media_time(position),
+                Rect::new(24.0, y + 124.0, 90.0, 20.0),
+                11.5,
+                t.muted,
+                false,
+                false,
+            );
+            c.text(
+                if available { &track.app } else { "Media" },
+                Rect::new(114.0, y + 124.0, w - 228.0, 20.0),
+                11.5,
+                t.muted,
+                false,
+                true,
+            );
+            c.text(
+                &if duration > 0 {
+                    media_time(duration)
+                } else {
+                    "–:––".into()
+                },
+                Rect::new(w - 94.0, y + 124.0, 72.0, 20.0),
+                11.5,
+                t.muted,
+                false,
+                true,
+            );
+            y += 158.0;
+        }
+        if self.settings.audio {
+            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 81.0));
+            let volume = self.data.audio.volume.unwrap_or(0);
+            c.text(
+                &format!("Volume {volume}%"),
+                Rect::new(22.0, y + 5.0, 112.0, 29.0),
+                13.5,
+                t.text,
+                true,
+                false,
+            );
+            let output = if self.data.audio.output.name.is_empty() {
+                "Output device"
+            } else {
+                &self.data.audio.output.name
+            };
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(131.0, y + 6.0, w - 155.0, 28.0),
+                &format!("{output} ›"),
+                Action::Page(Page::Outputs),
+                false,
+                Some(t.muted),
+            );
+            let slider = Rect::new(25.0, y + 39.0, w - 125.0, 30.0);
+            c.rounded(
+                Rect::new(slider.x, slider.y + 10.0, slider.w, 9.0),
+                4.5,
+                with_alpha(t.muted, 82),
+                None,
+            );
+            c.rounded(
+                Rect::new(
+                    slider.x,
+                    slider.y + 10.0,
+                    (slider.w * volume as f32 / 100.0).max(2.0),
+                    9.0,
+                ),
+                4.5,
+                t.accent,
+                None,
+            );
+            c.circle(
+                slider.x + (slider.w - 15.0) * volume as f32 / 100.0,
+                slider.y + 7.0,
+                15.0,
+                t.text,
+            );
+            hits.push(Hit {
+                rect: slider,
+                action: Action::Volume(slider),
+            });
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(w - 91.0, y + 38.0, 67.0, 32.0),
+                if self.data.audio.muted {
+                    "Unmute"
+                } else {
+                    "Mute"
+                },
+                Action::Command(Command::ToggleMute),
+                self.data.audio.muted,
+                None,
+            );
+        }
+    }
+
+    fn lyric_panel(&self, c: &Canvas, t: Theme, r: Rect, hits: &mut Vec<Hit>) {
+        if r.w < 130.0 || r.h < 160.0 {
+            return;
+        }
+        Self::card(c, t, r);
+        c.text(
+            "Lyrics",
+            Rect::new(r.x + 13.0, r.y + 5.0, r.w - 52.0, 29.0),
+            17.0,
+            t.text,
+            true,
+            false,
+        );
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(r.x + r.w - 35.0, r.y + 6.0, 27.0, 27.0),
+            "×",
+            Action::ToggleLyrics,
+            false,
+            None,
+        );
+        let lines = self.lyrics.lines();
+        let display = Rect::new(r.x + 10.0, r.y + 41.0, r.w - 20.0, r.h - 83.0);
+        if lines.is_empty() {
+            c.wrapped(self.lyrics.status(), display, 15.0, t.muted, false, true);
+        } else {
+            c.clip(display, || {
+                let center = display.y + display.h / 2.0;
+                let offset = self.lyric_scroll;
+                let start = (offset.floor() as isize - 3).max(0) as usize;
+                for (i, line) in lines.iter().enumerate().skip(start).take(8) {
+                    let distance = i as f32 - offset;
+                    let line_y = center + distance * 48.0 - 23.0;
+                    let focus = (1.0 - distance.abs()).clamp(0.0, 1.0);
+                    let is_active = i == self.lyric_index;
+                    let color = if is_active {
+                        t.accent
+                    } else {
+                        with_alpha(
+                            t.text,
+                            (170.0 - 30.0 * distance.abs()).clamp(55.0, 170.0) as u32,
+                        )
+                    };
+                    if is_active {
+                        c.rounded(
+                            Rect::new(display.x + 1.0, line_y + 1.0, display.w - 2.0, 45.0),
+                            10.0,
+                            with_alpha(t.accent, 20),
+                            None,
+                        );
+                    }
+                    c.wrapped(
+                        if line.text.is_empty() {
+                            "♫"
+                        } else {
+                            &line.text
+                        },
+                        Rect::new(display.x + 6.0, line_y, display.w - 12.0, 46.0),
+                        15.0 + 4.0 * focus,
+                        color,
+                        is_active,
+                        false,
+                    );
+                }
+            });
+        }
+        let foot = r.y + r.h - 37.0;
+        match self.lyrics {
+            Lyrics::Synced(_) => {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(r.x + 10.0, foot, 58.0, 28.0),
+                    "−0.5s",
+                    Action::LyricOffset(-500),
+                    false,
+                    None,
+                );
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(r.x + r.w - 68.0, foot, 58.0, 28.0),
+                    "+0.5s",
+                    Action::LyricOffset(500),
+                    false,
+                    None,
+                );
+                c.text(
+                    &format!("Synced {:+.1}s", self.lyric_offset as f32 / 1000.0),
+                    Rect::new(r.x + 70.0, foot, r.w - 140.0, 28.0),
+                    12.0,
+                    t.muted,
+                    false,
+                    true,
+                );
+            }
+            Lyrics::Plain(_) => {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(r.x + 10.0, foot, 55.0, 28.0),
+                    "Previous",
+                    Action::LyricStep(-1),
+                    false,
+                    None,
+                );
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(r.x + r.w - 65.0, foot, 55.0, 28.0),
+                    "Next",
+                    Action::LyricStep(1),
+                    false,
+                    None,
+                );
+                c.text(
+                    "Unsynced",
+                    Rect::new(r.x + 70.0, foot, r.w - 140.0, 28.0),
+                    12.0,
+                    t.muted,
+                    false,
+                    true,
+                );
+            }
+            _ => {
+                c.text(
+                    "LRCLIB",
+                    Rect::new(r.x + 12.0, foot, r.w - 24.0, 28.0),
+                    11.5,
+                    t.muted,
+                    false,
+                    true,
+                );
+            }
+        }
+    }
+
+    fn inbox(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let notices = &self.data.notifications;
+        let pages = notices.len().div_ceil(3);
+        let page = self.index.min(pages.saturating_sub(1));
+        if notices.is_empty() {
+            c.text(
+                "You're all caught up",
+                Rect::new(20.0, 115.0, w - 40.0, 45.0),
+                20.0,
+                t.text,
+                true,
+                true,
+            );
+            c.text(
+                self.data.notification_source,
+                Rect::new(20.0, 165.0, w - 40.0, 26.0),
+                12.5,
+                t.muted,
+                false,
+                true,
+            );
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(30.0, 199.0, w - 60.0, 36.0),
+                "Notification access",
+                Action::NotificationAccess,
+                false,
+                None,
+            );
+            return;
+        }
+        for (row, n) in notices.iter().skip(page * 3).take(3).enumerate() {
+            let y = Self::HEADER + row as f32 * 76.0;
+            let rect = Rect::new(12.0, y, w - 24.0, 69.0);
+            Self::card(c, t, rect);
+            c.app_icon(
+                &format!("notification:{}", n.app_id),
+                &n.app_id,
+                &n.icon_uri,
+                &n.app,
+                Rect::new(23.0, y + 14.0, 41.0, 41.0),
+                t,
+            );
+            c.text(
+                &n.app,
+                Rect::new(76.0, y + 4.0, w - 104.0, 19.0),
+                12.0,
+                t.accent,
+                true,
+                false,
+            );
+            c.text(
+                &n.title,
+                Rect::new(76.0, y + 24.0, w - 104.0, 22.0),
+                14.0,
+                t.text,
+                true,
+                false,
+            );
+            c.text(
+                &n.body,
+                Rect::new(76.0, y + 46.0, w - 104.0, 19.0),
+                12.2,
+                t.muted,
+                false,
+                false,
+            );
+            hits.push(Hit {
+                rect,
+                action: Action::Notice(n.app_id.clone()),
+            });
+        }
+        self.pager(
+            c,
+            t,
+            hits,
+            w,
+            Self::HEADER + self.rows(notices.len(), 3) as f32 * 76.0,
+            page,
+            pages,
+        );
+    }
+
+    fn tools(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let mut y = Self::HEADER;
+        if self.settings.timer {
+            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 76.0));
+            c.text(
+                "Countdown",
+                Rect::new(24.0, y + 4.0, 125.0, 23.0),
+                12.5,
+                t.muted,
+                true,
+                false,
+            );
+            c.text(
+                self.timer,
+                Rect::new(22.0, y + 24.0, 157.0, 42.0),
+                28.0,
+                t.text,
+                true,
+                false,
+            );
+            let left = w - 176.0;
+            if self.timer_active {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(left, y + 24.0, 77.0, 35.0),
+                    if self.timer_running {
+                        "Pause"
+                    } else {
+                        "Resume"
+                    },
+                    Action::TimerPause,
+                    true,
+                    None,
+                );
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
+                    "Reset",
+                    Action::TimerReset,
+                    false,
+                    None,
+                );
+            } else {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(left, y + 24.0, 73.0, 35.0),
+                    "5 min",
+                    Action::TimerStart(5),
+                    false,
+                    None,
+                );
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(left + 77.0, y + 24.0, 74.0, 35.0),
+                    &format!("{} min", self.settings.timer_minutes),
+                    Action::TimerStart(self.settings.timer_minutes),
+                    true,
+                    None,
+                );
+            }
+            y += 82.0;
+            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 76.0));
+            c.text(
+                "Stopwatch",
+                Rect::new(24.0, y + 4.0, 125.0, 23.0),
+                12.5,
+                t.muted,
+                true,
+                false,
+            );
+            c.text(
+                self.stopwatch,
+                Rect::new(22.0, y + 24.0, 155.0, 42.0),
+                27.0,
+                t.text,
+                true,
+                false,
+            );
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(left, y + 24.0, 77.0, 35.0),
+                if self.stopwatch_running {
+                    "Pause"
+                } else {
+                    "Start"
+                },
+                Action::StopwatchToggle,
+                true,
+                None,
+            );
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
+                "Reset",
+                Action::StopwatchReset,
+                false,
+                None,
+            );
+            y += 82.0;
+        }
+        let count = self.settings.bluetooth as usize + self.settings.downloads as usize;
+        if count > 0 {
+            let bw = (w - 24.0 - if count == 2 { 6.0 } else { 0.0 }) / count as f32;
+            let mut x = 12.0;
+            if self.settings.bluetooth {
+                let rect = Rect::new(x, y, bw, 65.0);
+                Self::card(c, t, rect);
+                c.text(
+                    "Headset & devices ›",
+                    Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
+                    13.0,
+                    t.text,
+                    true,
+                    false,
+                );
+                if let Some(device) = self.headset() {
+                    device_icon(c, device, x + 11.0, y + 35.0, t);
+                    c.text(
+                        &format!("{}% · {}", device.percent, device.name),
+                        Rect::new(x + 31.0, y + 27.0, bw - 40.0, 30.0),
+                        13.0,
+                        t.accent,
+                        true,
+                        false,
+                    );
+                } else {
+                    c.text(
+                        "No battery readings",
+                        Rect::new(x + 9.0, y + 28.0, bw - 18.0, 30.0),
+                        12.5,
+                        t.muted,
+                        false,
+                        false,
+                    );
+                }
+                hits.push(Hit {
+                    rect,
+                    action: Action::Page(Page::Bluetooth),
+                });
+                x += bw + 6.0;
+            }
+            if self.settings.downloads {
+                let rect = Rect::new(x, y, bw, 65.0);
+                Self::card(c, t, rect);
+                c.text(
+                    "Downloads ›",
+                    Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
+                    13.0,
+                    t.text,
+                    true,
+                    false,
+                );
+                c.text(
+                    &if self.data.downloads.is_empty() {
+                        "No active files".into()
+                    } else {
+                        format!("{} in progress", self.data.downloads.len())
+                    },
+                    Rect::new(x + 9.0, y + 28.0, bw - 18.0, 30.0),
+                    13.0,
+                    t.accent,
+                    true,
+                    false,
+                );
+                hits.push(Hit {
+                    rect,
+                    action: Action::Page(Page::Downloads),
+                });
+            }
+            y += 74.0;
+        }
+        if self.settings.gaming_overlay {
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(12.0, y, w - 24.0, 36.0),
+                "Performance overlay    Ctrl + *",
+                Action::GameToggle,
+                false,
+                Some(t.accent),
+            );
+        }
+    }
+
+    fn apps(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let count = self.settings.pinned.len() + 1;
+        let pages = count.div_ceil(6);
+        let page = self.index.min(pages.saturating_sub(1));
+        let bw = (w - 30.0) / 2.0;
+        for (row, index) in (page * 6..(page * 6 + 6).min(count)).enumerate() {
+            let x = 12.0 + (row % 2) as f32 * (bw + 6.0);
+            let y = Self::HEADER + (row / 2) as f32 * 62.0;
+            let rect = Rect::new(x, y, bw, 55.0);
+            Self::card(c, t, rect);
+            if let Some(pin) = self.settings.pinned.get(index) {
+                c.app_icon(
+                    &format!("pin:{}", pin.target),
+                    &pin.target,
+                    "",
+                    &pin.name,
+                    Rect::new(x + 9.0, y + 9.0, 37.0, 37.0),
+                    t,
+                );
+                c.text(
+                    &pin.name,
+                    Rect::new(x + 53.0, y + 7.0, bw - 58.0, 41.0),
+                    14.0,
+                    t.text,
+                    true,
+                    false,
+                );
+                hits.push(Hit {
+                    rect,
+                    action: Action::Launch(pin.target.clone()),
+                });
+            } else {
+                c.rounded(
+                    Rect::new(x + 9.0, y + 9.0, 37.0, 37.0),
+                    11.0,
+                    with_alpha(t.accent, 35),
+                    Some(with_alpha(t.accent, 130)),
+                );
+                c.text(
+                    "+",
+                    Rect::new(x + 9.0, y + 9.0, 37.0, 37.0),
+                    24.0,
+                    t.accent,
+                    true,
+                    true,
+                );
+                c.text(
+                    "Add shortcut",
+                    Rect::new(x + 53.0, y + 7.0, bw - 58.0, 41.0),
+                    14.0,
+                    t.accent,
+                    true,
+                    false,
+                );
+                hits.push(Hit {
+                    rect,
+                    action: Action::AddPin,
+                });
+            }
+        }
+        self.pager(
+            c,
+            t,
+            hits,
+            w,
+            Self::HEADER + self.rows(count, 6).div_ceil(2) as f32 * 62.0,
+            page,
+            pages,
+        );
+    }
+
+    fn calls(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        if self.data.calls.is_empty() {
+            c.text(
+                "No active call",
+                Rect::new(12.0, 112.0, w - 24.0, 50.0),
+                17.0,
+                t.muted,
+                true,
+                true,
+            );
+            return;
+        }
+        let index = self.index.min(self.data.calls.len() - 1);
+        let call = &self.data.calls[index];
+        Self::card(c, t, Rect::new(12.0, Self::HEADER, w - 24.0, 115.0));
+        c.caller(Rect::new(23.0, 105.0, 54.0, 54.0), t.border, t.positive);
+        c.text(
+            &call.app,
+            Rect::new(87.0, 103.0, w - 109.0, 22.0),
+            13.0,
+            t.positive,
+            true,
+            false,
+        );
+        c.text(
+            &call.caller,
+            Rect::new(87.0, 127.0, w - 109.0, 29.0),
+            19.0,
+            t.text,
+            true,
+            false,
+        );
+        let mut actions = Vec::new();
+        for (action, label, color) in [
+            (CallAction::Answer, "Answer", t.positive),
+            (CallAction::Decline, "Decline", t.danger),
+            (
+                CallAction::Mute,
+                if call.muted { "Unmute" } else { "Mute" },
+                t.text,
+            ),
+            (CallAction::End, "End", t.danger),
+        ] {
+            if call.actions.contains(&action) {
+                actions.push((
+                    label,
+                    Action::Command(Command::Call(call.hwnd, action)),
+                    color,
+                ));
+            }
+        }
+        actions.push((
+            "Open app",
+            if call.hwnd != 0 {
+                Action::OpenCall(call.hwnd)
+            } else {
+                Action::Notice(call.app_id.clone())
+            },
+            t.accent,
+        ));
+        let bw = (w - 38.0) / actions.len() as f32;
+        for (i, (label, action, color)) in actions.into_iter().enumerate() {
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(19.0 + i as f32 * bw, 167.0, bw - 4.0, 34.0),
+                label,
+                action,
+                false,
+                Some(color),
+            );
+        }
+        if self.data.calls.len() > 1 {
+            self.pager(c, t, hits, w, 217.0, index, self.data.calls.len());
+        } else {
+            c.text(
+                if call.incoming {
+                    "Incoming call"
+                } else {
+                    self.call_duration
+                },
+                Rect::new(18.0, 216.0, w - 36.0, 28.0),
+                13.0,
+                t.muted,
+                false,
+                true,
+            );
+        }
+    }
+
+    fn outputs(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let devices = &self.data.audio.devices;
+        let pages = devices.len().div_ceil(4);
+        let page = self.index.min(pages.saturating_sub(1));
+        for (row, device) in devices.iter().skip(page * 4).take(4).enumerate() {
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(12.0, Self::HEADER + row as f32 * 45.0, w - 24.0, 39.0),
+                &device.name,
+                Action::Command(Command::Output(device.id.clone())),
+                device.id == self.data.audio.output.id,
+                None,
+            );
+        }
+        if devices.is_empty() {
+            c.text(
+                "No output devices",
+                Rect::new(12.0, Self::HEADER, w - 24.0, 45.0),
+                14.0,
+                t.muted,
+                false,
+                true,
+            );
+        }
+        let y = Self::HEADER + self.rows(devices.len(), 4).max(1) as f32 * 45.0;
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(12.0, y, w - 24.0, 33.0),
+            "Open Sound Settings",
+            Action::Launch("ms-settings:sound".into()),
+            false,
+            None,
+        );
+        self.pager(c, t, hits, w, y + 38.0, page, pages);
+    }
+
+    fn bluetooth(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let devices = &self.data.bluetooth;
+        let pages = devices.len().div_ceil(4);
+        let page = self.index.min(pages.saturating_sub(1));
+        c.text(
+            "Select a device to pin its charge in the island",
+            Rect::new(15.0, Self::HEADER, w - 30.0, 23.0),
+            12.0,
+            t.muted,
+            false,
+            false,
+        );
+        for (row, device) in devices.iter().skip(page * 4).take(4).enumerate() {
+            let y = Self::HEADER + 25.0 + row as f32 * 45.0;
+            let rect = Rect::new(12.0, y, w - 24.0, 39.0);
+            let selected = device
+                .name
+                .eq_ignore_ascii_case(&self.settings.preferred_battery_device);
+            if selected {
+                c.rounded(rect, 14.0, with_alpha(t.accent, 40), Some(t.accent));
+            } else {
+                Self::card(c, t, rect);
+            }
+            device_icon(c, device, 22.0, y + 12.0, t);
+            c.text(
+                &format!("{}{}", if selected { "✓ " } else { "" }, device.name),
+                Rect::new(48.0, y + 2.0, w - 135.0, 35.0),
+                14.0,
+                t.text,
+                true,
+                false,
+            );
+            hits.push(Hit {
+                rect,
+                action: Action::PickBattery(device.name.clone()),
+            });
+            c.battery(w - 82.0, y + 14.0, device.percent, false, t);
+            c.text(
+                &format!("{}%", device.percent),
+                Rect::new(w - 49.0, y + 3.0, 35.0, 32.0),
+                13.0,
+                t.text,
+                true,
+                true,
+            );
+        }
+        if devices.is_empty() {
+            c.text(
+                "No Bluetooth devices reporting charge",
+                Rect::new(15.0, Self::HEADER + 25.0, w - 30.0, 45.0),
+                13.0,
+                t.muted,
+                false,
+                true,
+            );
+        }
+        let y = Self::HEADER + 25.0 + self.rows(devices.len(), 4).max(1) as f32 * 45.0;
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(12.0, y, w - 24.0, 33.0),
+            "Bluetooth devices",
+            Action::Launch("ms-settings:bluetooth".into()),
+            false,
+            None,
+        );
+        self.pager(c, t, hits, w, y + 38.0, page, pages);
+    }
+
+    fn downloads(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
+        let files = &self.data.downloads;
+        let pages = files.len().div_ceil(4);
+        let page = self.index.min(pages.saturating_sub(1));
+        for (row, file) in files.iter().skip(page * 4).take(4).enumerate() {
+            let y = Self::HEADER + row as f32 * 45.0;
+            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 39.0));
+            c.text(
+                &file.name,
+                Rect::new(21.0, y + 3.0, w - 111.0, 33.0),
+                13.0,
+                t.text,
+                false,
+                false,
+            );
+            c.text(
+                &format_bytes(file.bytes),
+                Rect::new(w - 89.0, y + 3.0, 72.0, 33.0),
+                13.0,
+                t.accent,
+                true,
+                true,
+            );
+        }
+        if files.is_empty() {
+            c.text(
+                "No active downloads",
+                Rect::new(12.0, Self::HEADER, w - 24.0, 45.0),
+                15.0,
+                t.muted,
+                false,
+                true,
+            );
+        }
+        let y = Self::HEADER + self.rows(files.len(), 4).max(1) as f32 * 45.0;
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(12.0, y, w - 24.0, 33.0),
+            "Open Downloads folder",
+            Action::OpenDownloads,
+            false,
+            None,
+        );
+        self.pager(c, t, hits, w, y + 38.0, page, pages);
+    }
+
+    fn game_panel(&self, c: &Canvas, t: Theme, w: f32, h: f32, hits: &mut Vec<Hit>) {
+        let m = self.game;
+        c.circle(17.0, 19.0, 9.0, t.positive);
+        c.text(
+            "Performance",
+            Rect::new(31.0, 7.0, 150.0, 34.0),
+            18.0,
+            t.text,
+            true,
+            false,
+        );
+        c.text(
+            &m.app,
+            Rect::new(183.0, 9.0, w - 238.0, 30.0),
+            14.0,
+            t.muted,
+            false,
+            false,
+        );
+        self.button(
+            c,
+            t,
+            hits,
+            Rect::new(w - 43.0, 8.0, 31.0, 30.0),
+            "×",
+            Action::GameToggle,
+            false,
+            None,
+        );
+        let bw = (w - 38.0) / 3.0;
+        let cells = [
+            ("FPS", number(m.fps, "", 0)),
+            ("1% low", number(m.one_percent, " FPS", 0)),
+            ("Frame time", number(m.frame_ms, " ms", 1)),
+            ("GPU load", number(m.gpu.load, "%", 0)),
+            ("GPU power", number(m.gpu.power, " W", 1)),
+            ("GPU temp", number(m.gpu.temp, "°C", 0)),
+            ("CPU", number(m.cpu, "%", 0)),
+            ("Memory", number(m.memory_gb, " GB", 1)),
+            (
+                "GPU clock",
+                m.gpu
+                    .clock
+                    .map(|v| format!("{v} MHz"))
+                    .unwrap_or("—".into()),
+            ),
+        ];
+        for (i, (label, value)) in cells.into_iter().enumerate() {
+            let x = 12.0 + (i % 3) as f32 * (bw + 7.0);
+            let y = 49.0 + (i / 3) as f32 * 78.0;
+            let rect = Rect::new(x, y, bw, 70.0);
+            Self::card(c, t, rect);
+            c.text(
+                label,
+                Rect::new(x + 10.0, y + 4.0, bw - 20.0, 23.0),
+                12.5,
+                t.muted,
+                true,
+                false,
+            );
+            c.text(
+                &value,
+                Rect::new(x + 10.0, y + 28.0, bw - 20.0, 34.0),
+                if i == 0 { 29.0 } else { 23.0 },
+                if i == 0 { t.accent } else { t.text },
+                true,
+                false,
+            );
+            if i == 0 && m.frames.len() > 2 {
+                let graph = Rect::new(x + bw * 0.66, y + 22.0, bw * 0.29, 37.0);
+                sparkline(c, graph, &m.frames, t.accent);
+            }
+        }
+        c.text(
+            &m.gpu.name,
+            Rect::new(15.0, h - 42.0, w - 30.0, 21.0),
+            12.0,
+            t.muted,
+            false,
+            false,
+        );
+        c.text(
+            &m.capture_status,
+            Rect::new(15.0, h - 23.0, w - 30.0, 20.0),
+            11.5,
+            t.muted,
+            false,
+            false,
+        );
+    }
+
+    fn pager(
+        &self,
+        c: &Canvas,
+        t: Theme,
+        hits: &mut Vec<Hit>,
+        w: f32,
+        y: f32,
+        page: usize,
+        pages: usize,
+    ) {
+        if pages <= 1 {
+            return;
+        }
+        if page > 0 {
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(15.0, y, 56.0, 29.0),
+                "‹",
+                Action::Step(-1),
+                false,
+                None,
+            );
+        }
+        if page + 1 < pages {
+            self.button(
+                c,
+                t,
+                hits,
+                Rect::new(w - 71.0, y, 56.0, 29.0),
+                "›",
+                Action::Step(1),
+                false,
+                None,
+            );
+        }
+        c.text(
+            &format!("{} / {}", page + 1, pages),
+            Rect::new(76.0, y, w - 152.0, 29.0),
+            12.0,
+            t.muted,
+            false,
+            true,
+        );
+    }
+}
+
+fn with_alpha(color: u32, alpha: u32) -> u32 {
+    (color & 0x00ffffff) | (alpha.min(255) << 24)
+}
+fn device_icon(c: &Canvas, device: &DeviceBattery, x: f32, y: f32, t: Theme) {
+    if device.audio_device {
+        c.headphones(x, y, t.accent);
+    } else {
+        c.text(
+            "BT",
+            Rect::new(x, y - 3.0, 21.0, 20.0),
+            11.0,
+            t.accent,
+            true,
+            true,
+        );
+    }
+}
+fn media_time(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+fn number(value: Option<f32>, suffix: &str, decimals: usize) -> String {
+    value
+        .map(|v| format!("{v:.decimals$}{suffix}"))
+        .unwrap_or("—".into())
+}
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1_048_576 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1_073_741_824 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    }
+}
+fn sparkline(c: &Canvas, r: Rect, values: &[f32], color: u32) {
+    let max = values.iter().copied().fold(0.0f32, f32::max).max(1.0);
+    for (i, pair) in values.windows(2).enumerate() {
+        let x = r.x + i as f32 * r.w / (values.len() - 1) as f32;
+        let next = r.x + (i + 1) as f32 * r.w / (values.len() - 1) as f32;
+        c.line(
+            x,
+            r.y + r.h - pair[0] / max * r.h,
+            next,
+            r.y + r.h - pair[1] / max * r.h,
+            1.2,
+            with_alpha(color, 130),
+        );
+    }
+}

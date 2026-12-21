@@ -1,0 +1,1477 @@
+#![windows_subsystem = "windows"]
+
+mod calls;
+mod config;
+mod drawing;
+mod layout;
+mod lyrics;
+mod notifications;
+mod performance;
+mod settings_window;
+mod startup;
+mod system;
+
+use config::Settings;
+use drawing::Renderer;
+use layout::{Action, Hit, Page, View};
+use settings_window::wide;
+use std::{
+    mem, ptr,
+    sync::mpsc::{Receiver, Sender},
+    time::{Duration, Instant},
+};
+use system::{Command, Snapshot};
+use windows::{
+    Foundation::{AsyncStatus, IAsyncOperation},
+    Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED},
+    UI::Notifications::Management::{
+        UserNotificationListener, UserNotificationListenerAccessStatus,
+    },
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::*, Gdi::*},
+    System::{
+        LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime, Threading::CreateMutexW,
+    },
+    UI::{
+        HiDpi::*,
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, GetCapture, RegisterHotKey, ReleaseCapture, SetCapture,
+            UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_LBUTTON, VK_MULTIPLY,
+            VK_RBUTTON,
+        },
+        Shell::*,
+        WindowsAndMessaging::*,
+    },
+};
+
+const WINDOW_CLASS: &str = "IslandNativeOverlay";
+const TRAY_MESSAGE: u32 = WM_APP + 8;
+const OPEN_SETTINGS: u32 = WM_APP + 9;
+const TICK: usize = 1;
+const GAME_HOTKEY: i32 = 20;
+const GAME_HOTKEY_ROW: i32 = 21;
+const EXPAND_TIME: Duration = Duration::from_secs(6);
+
+fn main() {
+    unsafe {
+        let mutex = CreateMutexW(ptr::null(), 0, wide("Local\\IslandNativeOverlay").as_ptr());
+        let open_settings = std::env::args().any(|arg| arg == "--settings");
+        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if open_settings {
+                let existing = FindWindowW(wide(WINDOW_CLASS).as_ptr(), ptr::null());
+                if !existing.is_null() {
+                    PostMessageW(existing, OPEN_SETTINGS, 0, 0);
+                }
+            }
+            CloseHandle(mutex);
+            return;
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let initialized = RoInitialize(RO_INIT_SINGLETHREADED).is_ok();
+        let instance = GetModuleHandleW(ptr::null());
+        let class = wide(WINDOW_CLASS);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+            ..mem::zeroed()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return;
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            wide("Island").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            218,
+            44,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance,
+            ptr::null_mut(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+        let Some(renderer) = Renderer::new() else {
+            DestroyWindow(hwnd);
+            return;
+        };
+        let mut app = Box::new(App::new(hwnd, renderer));
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *app as *mut App) as isize);
+        app.register_hotkeys();
+        app.tray(true);
+        app.tick();
+        SetTimer(hwnd, TICK, app.interval, None);
+        if open_settings {
+            app.open_settings();
+        }
+        let mut msg: MSG = mem::zeroed();
+        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+            if !settings_window::handle_dialog_message(&msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        app.tray(false);
+        let _ = app.commands.send(Command::Stop);
+        drop(app);
+        if initialized {
+            RoUninitialize();
+        }
+        if !mutex.is_null() {
+            CloseHandle(mutex);
+        }
+    }
+}
+
+struct App {
+    hwnd: HWND,
+    renderer: Renderer,
+    settings: Settings,
+    commands: Sender<Command>,
+    updates: Receiver<Snapshot>,
+    data: Snapshot,
+    has_snapshot: bool,
+    page: Page,
+    page_index: usize,
+    hits: Vec<Hit>,
+    width: f32,
+    height: f32,
+    scale: f32,
+    rect: RECT,
+    visible: bool,
+    dirty: bool,
+    interval: u32,
+    animation: Animation,
+    last_hover: Instant,
+    event_until: Instant,
+    pointer: (f32, f32),
+    pointer_inside: bool,
+    clock: String,
+    timer: Countdown,
+    call_start: Option<(usize, Instant)>,
+    timer_text: String,
+    call_time: String,
+    monitor: HMONITOR,
+    notification_request: Option<IAsyncOperation<UserNotificationListenerAccessStatus>>,
+    drag_slider: Option<drawing::Rect>,
+    created: Instant,
+    last_frame: Instant,
+    phase: f32,
+    disc_angle: f32,
+    lyrics_visible: bool,
+    lyrics_sideways: bool,
+    lyrics_service: Option<lyrics::Service>,
+    lyrics_track: Option<lyrics::Track>,
+    lyrics: lyrics::Lyrics,
+    lyric_index: usize,
+    lyric_scroll: f32,
+    lyric_from: f32,
+    lyric_changed: Instant,
+    lyric_offset: i32,
+    stopwatch: Stopwatch,
+    stopwatch_text: String,
+    game_session: Option<performance::Session>,
+    game_metrics: performance::Metrics,
+    game_pid: Option<u32>,
+    game_hidden_pid: Option<u32>,
+    game_opened: Instant,
+    picker_open: bool,
+    opacity: f32,
+}
+
+impl App {
+    fn new(hwnd: HWND, renderer: Renderer) -> Self {
+        let settings = Settings::load();
+        let lyrics_visible = settings.lyrics_enabled && settings.lyrics_show;
+        if settings.startup_enabled {
+            let _ = startup::set_enabled(true);
+        }
+        let (commands, updates) = system::start(settings.clone());
+        let now = Instant::now();
+        let timer_text = format!("{:02}:00", settings.timer_minutes);
+        Self {
+            hwnd,
+            renderer,
+            settings,
+            commands,
+            updates,
+            data: Snapshot::default(),
+            has_snapshot: false,
+            page: Page::Now,
+            page_index: 0,
+            hits: vec![],
+            width: 218.0,
+            height: 44.0,
+            scale: 1.0,
+            rect: unsafe { mem::zeroed() },
+            visible: false,
+            dirty: true,
+            interval: 200,
+            animation: Animation::new(218.0, 44.0),
+            last_hover: now - Duration::from_secs(10),
+            event_until: now,
+            pointer: (-1.0, -1.0),
+            pointer_inside: false,
+            clock: clock(),
+            timer: Countdown::default(),
+            call_start: None,
+            timer_text,
+            call_time: "00:00".into(),
+            monitor: ptr::null_mut(),
+            notification_request: None,
+            drag_slider: None,
+            created: now,
+            last_frame: now,
+            phase: 0.0,
+            disc_angle: 0.0,
+            lyrics_visible,
+            lyrics_sideways: true,
+            lyrics_service: None,
+            lyrics_track: None,
+            lyrics: lyrics::Lyrics::Idle,
+            lyric_index: 0,
+            lyric_scroll: 0.0,
+            lyric_from: 0.0,
+            lyric_changed: now,
+            lyric_offset: 0,
+            stopwatch: Stopwatch::default(),
+            stopwatch_text: "00:00.0".into(),
+            game_session: None,
+            game_metrics: performance::Metrics::default(),
+            game_pid: None,
+            game_hidden_pid: None,
+            game_opened: now,
+            picker_open: false,
+            opacity: 255.0,
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        View {
+            settings: &self.settings,
+            data: &self.data,
+            page: self.page,
+            index: self.page_index,
+            clock: &self.clock,
+            timer: &self.timer_text,
+            timer_running: self.timer.deadline.is_some(),
+            timer_active: self.timer.active(),
+            stopwatch: &self.stopwatch_text,
+            stopwatch_running: self.stopwatch.started.is_some(),
+            call_duration: &self.call_time,
+            pointer: self.pointer,
+            lyrics: &self.lyrics,
+            lyrics_visible: self.lyrics_visible,
+            lyrics_sideways: self.lyrics_sideways,
+            lyric_index: self.lyric_index,
+            lyric_scroll: self.lyric_scroll,
+            lyric_offset: self.lyric_offset,
+            phase: self.phase,
+            disc_angle: self.disc_angle,
+            gaming: self.game_session.is_some(),
+            game: &self.game_metrics,
+        }
+    }
+
+    fn set_page(&mut self, page: Page) {
+        if self.page != page {
+            self.page = page;
+            self.page_index = 0;
+            self.dirty = true;
+        }
+    }
+
+    fn event(&mut self, page: Page) {
+        if self.game_session.is_some() {
+            return;
+        }
+        if self.settings.expand_on_event && (!self.pointer_inside || page == Page::Calls) {
+            self.set_page(page);
+            self.event_until = Instant::now() + EXPAND_TIME;
+        }
+    }
+
+    fn update_snapshot(&mut self, next: Snapshot) {
+        if self.has_snapshot {
+            let new_call = next.calls.iter().any(|call| {
+                !self.data.calls.iter().any(|old| {
+                    old.app == call.app && old.hwnd == call.hwnd && old.incoming == call.incoming
+                })
+            });
+            let new_notice = next.notifications.first().is_some_and(|n| {
+                n.is_recent()
+                    && !self
+                        .data
+                        .notifications
+                        .iter()
+                        .any(|old| n.id == old.id && n.app_id == old.app_id)
+            });
+            let new_track = !next.media.title.is_empty()
+                && (next.media.title != self.data.media.title
+                    || next.media.playing != self.data.media.playing);
+            let new_download = next.downloads.iter().any(|download| {
+                !self
+                    .data
+                    .downloads
+                    .iter()
+                    .any(|old| old.name == download.name)
+            });
+            if new_call {
+                self.event(Page::Calls);
+            } else if new_notice {
+                self.event(Page::Inbox);
+            } else if new_track {
+                if self.settings.lyrics_layout == "Bar" && self.lyrics_visible && next.media.playing
+                {
+                    if !self.pointer_inside {
+                        self.set_page(Page::Now);
+                        self.event_until = Instant::now();
+                    }
+                } else {
+                    self.event(Page::Now);
+                }
+            } else if new_download {
+                self.event(Page::Downloads);
+            } else if next.audio.volume != self.data.audio.volume
+                || next.audio.muted != self.data.audio.muted
+                || next.battery.plugged != self.data.battery.plugged
+            {
+                self.event(Page::Now);
+            }
+        } else if !next.calls.is_empty() {
+            self.event(Page::Calls);
+        }
+        if let Some(call) = next.calls.iter().find(|call| !call.incoming) {
+            if self.call_start.is_none_or(|(hwnd, _)| hwnd != call.hwnd) {
+                self.call_start = Some((call.hwnd, Instant::now()));
+            }
+        } else {
+            self.call_start = None;
+        }
+        if next.calls.is_empty() && self.page == Page::Calls {
+            self.set_page(Page::Now);
+        }
+        if next != self.data {
+            self.renderer.artwork(&next.media.artwork);
+            self.data = next;
+            self.dirty = true;
+        }
+        self.has_snapshot = true;
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
+        self.last_frame = now;
+        self.phase = self.created.elapsed().as_secs_f32() * 0.48;
+        if self.data.media.playing {
+            self.disc_angle = (self.disc_angle + dt * 46.0) % 360.0;
+        }
+        while let Ok(snapshot) = self.updates.try_recv() {
+            self.update_snapshot(snapshot);
+        }
+        self.update_lyrics(now);
+        if let Some(session) = &self.game_session {
+            while let Ok(metrics) = session.updates.try_recv() {
+                self.game_metrics = metrics;
+                self.dirty = true;
+            }
+        }
+        if self.timer.finish_if_due() {
+            self.event(Page::Tools);
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONINFORMATION);
+            }
+        }
+        let time = clock();
+        if self.clock != time {
+            self.clock = time;
+            self.dirty = true;
+        }
+        let timer_text = if self.timer.finished {
+            "Done!".into()
+        } else if self.timer.active() {
+            duration_text(self.timer.remaining())
+        } else {
+            format!("{:02}:00", self.settings.timer_minutes)
+        };
+        if timer_text != self.timer_text {
+            self.timer_text = timer_text;
+            self.dirty = true;
+        }
+        let stopwatch_text = self.stopwatch.text();
+        if self.stopwatch_text != stopwatch_text {
+            self.stopwatch_text = stopwatch_text;
+            if self.page == Page::Tools {
+                self.dirty = true;
+            }
+        }
+        let call_time = self
+            .call_start
+            .map(|(_, started)| duration_text(started.elapsed()))
+            .unwrap_or_else(|| "00:00".into());
+        if self.call_time != call_time {
+            self.call_time = call_time;
+            self.dirty = true;
+        }
+        if self
+            .notification_request
+            .as_ref()
+            .is_some_and(|request| request.Status().ok() != Some(AsyncStatus::Started))
+        {
+            self.notification_request = None;
+            let _ = self
+                .commands
+                .send(Command::Configure(self.settings.clone()));
+        }
+
+        let mut cursor: POINT = unsafe { mem::zeroed() };
+        unsafe {
+            GetCursorPos(&mut cursor);
+        }
+        if self.drag_slider.is_some() && unsafe { GetCapture() } != self.hwnd {
+            self.drag_slider = None;
+        }
+        let inside = self.visible
+            && cursor.x >= self.rect.left
+            && cursor.x < self.rect.right
+            && cursor.y >= self.rect.top
+            && cursor.y < self.rect.bottom;
+        if self.game_session.is_some()
+            && self.visible
+            && !inside
+            && now.duration_since(self.game_opened) > Duration::from_millis(200)
+            && unsafe {
+                ((GetAsyncKeyState(VK_LBUTTON as i32) as u16)
+                    | (GetAsyncKeyState(VK_RBUTTON as i32) as u16))
+                    & 0x8001
+                    != 0
+            }
+        {
+            self.close_game();
+        }
+        if inside {
+            self.last_hover = now;
+        }
+        let pointer = if inside {
+            (
+                (cursor.x - self.rect.left) as f32 / self.scale,
+                (cursor.y - self.rect.top) as f32 / self.scale,
+            )
+        } else {
+            (-1.0, -1.0)
+        };
+        let old_hit = self
+            .hits
+            .iter()
+            .position(|hit| hit.rect.contains(self.pointer.0, self.pointer.1));
+        let new_hit = self
+            .hits
+            .iter()
+            .position(|hit| hit.rect.contains(pointer.0, pointer.1));
+        if old_hit != new_hit {
+            self.dirty = true;
+        }
+        self.pointer = pointer;
+        self.pointer_inside = inside;
+
+        let gaming = self.game_session.is_some();
+        let (monitor, info, dpi_scale, fullscreen) = monitor_info(
+            self.hwnd,
+            self.settings.follow_monitor || gaming,
+            self.monitor,
+        );
+        let work_width = (info.rcWork.right - info.rcWork.left - 16).max(240) as f32;
+        let work_height = (info.rcWork.bottom - info.rcWork.top - 16).max(140) as f32;
+        let base_scale = dpi_scale * self.settings.ui_scale as f32 / 100.0;
+        self.lyrics_sideways = self.settings.lyrics_layout == "Panel"
+            && work_width / base_scale >= self.settings.width as f32 + 340.0;
+        let desired_width = self.view().expanded_width();
+        let desired_height = self.view().height();
+        let scale = base_scale
+            .min(work_width / desired_width)
+            .min(work_height / desired_height)
+            .max(0.6);
+        if self.monitor != monitor || (scale - self.scale).abs() > 0.01 {
+            self.monitor = monitor;
+            self.scale = scale;
+            self.dirty = true;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut foreground_pid = 0;
+        if !foreground.is_null() {
+            unsafe {
+                GetWindowThreadProcessId(foreground, &mut foreground_pid);
+            }
+        }
+        if self
+            .game_hidden_pid
+            .is_some_and(|pid| pid != foreground_pid && foreground != self.hwnd)
+        {
+            self.game_hidden_pid = None;
+        }
+        let suppressed = self
+            .game_hidden_pid
+            .is_some_and(|pid| pid == foreground_pid);
+        if settings_window::is_open()
+            || (!gaming && ((self.settings.hide_fullscreen && fullscreen) || suppressed))
+        {
+            if self.visible {
+                unsafe {
+                    ShowWindow(self.hwnd, SW_HIDE);
+                }
+                self.visible = false;
+                self.renderer.release_surface();
+            }
+            self.set_interval(250);
+            return;
+        }
+        let incoming = self.settings.expand_on_event
+            && self.page == Page::Calls
+            && self.data.calls.iter().any(|call| call.incoming);
+        let expanded = gaming
+            || (self.view().lyrics_panel() && self.page == Page::Now && self.data.media.playing)
+            || self.drag_slider.is_some()
+            || inside
+            || now.duration_since(self.last_hover) < Duration::from_millis(270)
+            || now < self.event_until
+            || incoming;
+        let opacity_target = if expanded || self.view().inline_lyrics() {
+            255.0
+        } else {
+            self.settings.idle_opacity as f32 * 2.55
+        };
+        let previous_opacity = self.opacity;
+        self.opacity += (opacity_target - self.opacity) * (dt * 12.0).clamp(0.0, 1.0);
+        if (self.opacity - opacity_target).abs() < 0.5 {
+            self.opacity = opacity_target;
+        }
+        let fading = (self.opacity - opacity_target).abs() > 0.0;
+        if (self.opacity - previous_opacity).abs() > 0.1 {
+            self.dirty = true;
+        }
+        let max_width = ((info.rcWork.right - info.rcWork.left - 16) as f32 / scale).max(240.0);
+        let max_height = ((info.rcWork.bottom - info.rcWork.top - 16) as f32 / scale).max(140.0);
+        let target_width = (if expanded {
+            self.view().expanded_width()
+        } else {
+            self.view().compact_width()
+        })
+        .min(max_width);
+        let target_height = (if expanded { self.view().height() } else { 44.0 }).min(max_height);
+        let old_width = self.width;
+        let old_height = self.height;
+        (self.width, self.height) = self.animation.update(
+            (self.width, self.height),
+            (target_width, target_height),
+            now,
+            self.settings.animation_ms,
+        );
+        if (old_width - self.width).abs() >= 0.05 || (old_height - self.height).abs() >= 0.05 {
+            self.dirty = true;
+        }
+        let moving = self.width != target_width || self.height != target_height;
+        let panel = self.height >= 95.0 && self.width >= if gaming { 425.0 } else { 338.0 };
+        let pixel_w = (self.width * scale).ceil() as i32;
+        let pixel_h = (self.height * scale).ceil() as i32;
+        let Some((x, y)) = placement(
+            info.rcWork,
+            pixel_w,
+            pixel_h,
+            (self.settings.offset as f32 * scale) as i32,
+            &self.data.calls,
+        ) else {
+            if self.visible {
+                unsafe {
+                    ShowWindow(self.hwnd, SW_HIDE);
+                }
+                self.visible = false;
+                self.renderer.release_surface();
+            }
+            self.set_interval(250);
+            return;
+        };
+        if self.rect.left != x
+            || self.rect.top != y
+            || self.rect.right - self.rect.left != pixel_w
+            || self.rect.bottom - self.rect.top != pixel_h
+        {
+            self.dirty = true;
+        }
+        let animated = self.settings.live_gradient
+            && config::Theme::from_settings(&self.settings)
+                .gradient
+                .is_some()
+            || self.data.media.playing && (panel && self.page == Page::Now || !expanded)
+            || self.lyrics_visible
+                && panel
+                && (self.data.media.playing
+                    || (self.lyric_scroll - self.lyric_index as f32).abs() > 0.01);
+        if self.dirty || !self.visible || animated {
+            let call_image = self
+                .data
+                .calls
+                .get(self.page_index.min(self.data.calls.len().saturating_sub(1)))
+                .map(|call| call.avatar_path.as_str())
+                .unwrap_or("");
+            self.renderer.call_avatar(call_image);
+            let mut hits = Vec::new();
+            let view = self.view();
+            let drawn = self.renderer.frame(
+                self.hwnd,
+                x,
+                y,
+                self.width,
+                self.height,
+                scale,
+                self.opacity.round() as u8,
+                |canvas| {
+                    hits = view.draw(canvas, self.width, self.height, panel);
+                },
+            );
+            if drawn {
+                self.hits = hits;
+                self.rect = RECT {
+                    left: x,
+                    top: y,
+                    right: x + pixel_w,
+                    bottom: y + pixel_h,
+                };
+                self.dirty = false;
+                if !self.visible {
+                    unsafe {
+                        ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                        SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                    self.visible = true;
+                }
+            }
+        }
+        self.set_interval(if moving || fading {
+            16
+        } else if gaming {
+            30
+        } else if animated && expanded {
+            33
+        } else if animated {
+            67
+        } else if expanded {
+            70
+        } else {
+            180
+        });
+    }
+
+    fn update_lyrics(&mut self, now: Instant) {
+        if !self.settings.lyrics_enabled || !self.lyrics_visible {
+            return;
+        }
+        if let Some(service) = &self.lyrics_service {
+            while let Ok((track, lyrics)) = service.receiver.try_recv() {
+                if self.lyrics_track.as_ref() == Some(&track) {
+                    self.lyrics = lyrics;
+                    self.lyric_index = 0;
+                    self.lyric_scroll = 0.0;
+                    self.dirty = true;
+                }
+            }
+        }
+        let track = lyrics::Track::from_media(&self.data.media);
+        if track != self.lyrics_track {
+            self.lyrics_track = track.clone();
+            self.lyric_index = 0;
+            self.lyric_scroll = 0.0;
+            self.lyric_from = 0.0;
+            if let Some(track) = track {
+                self.lyrics = lyrics::Lyrics::Loading;
+                self.lyrics_service
+                    .get_or_insert_with(lyrics::Service::start)
+                    .request(track);
+            } else {
+                self.lyrics = lyrics::Lyrics::Idle;
+            }
+            self.dirty = true;
+        }
+        if self.lyrics_track.is_none()
+            && !self.data.media.title.is_empty()
+            && matches!(self.lyrics, lyrics::Lyrics::Idle)
+        {
+            self.lyrics = lyrics::Lyrics::Unavailable;
+            self.dirty = true;
+        }
+        if matches!(self.lyrics, lyrics::Lyrics::Synced(_)) {
+            let index = self
+                .lyrics
+                .active_line(self.data.media.position(), self.lyric_offset);
+            if index != self.lyric_index {
+                self.set_lyric_index(index, now);
+            }
+        }
+        let progress =
+            (now.duration_since(self.lyric_changed).as_secs_f32() / 0.40).clamp(0.0, 1.0);
+        self.lyric_scroll = self.lyric_from
+            + (self.lyric_index as f32 - self.lyric_from) * (1.0 - (1.0 - progress).powi(3));
+    }
+
+    fn set_lyric_index(&mut self, index: usize, now: Instant) {
+        let from = self.lyric_scroll;
+        self.lyric_from = if (index as f32 - from).abs() > 4.0 {
+            index as f32 - (index as f32 - from).signum()
+        } else {
+            from
+        };
+        self.lyric_index = index;
+        self.lyric_changed = now;
+        self.dirty = true;
+    }
+
+    fn register_hotkeys(&self) {
+        unsafe {
+            UnregisterHotKey(self.hwnd, GAME_HOTKEY);
+            UnregisterHotKey(self.hwnd, GAME_HOTKEY_ROW);
+            if self.settings.gaming_overlay {
+                RegisterHotKey(
+                    self.hwnd,
+                    GAME_HOTKEY,
+                    MOD_CONTROL | MOD_NOREPEAT,
+                    VK_MULTIPLY as u32,
+                );
+                RegisterHotKey(
+                    self.hwnd,
+                    GAME_HOTKEY_ROW,
+                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                    b'8' as u32,
+                );
+            }
+        }
+    }
+
+    fn toggle_game(&mut self) {
+        if self.game_session.is_some() {
+            self.close_game();
+            return;
+        }
+        if !self.settings.gaming_overlay {
+            return;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        let (pid, name) = performance::foreground_process(foreground);
+        self.game_metrics = performance::Metrics {
+            app: name.clone(),
+            capture_status: "Starting frame capture…".into(),
+            ..performance::Metrics::default()
+        };
+        self.game_pid = Some(pid);
+        self.game_opened = Instant::now();
+        unsafe {
+            GetAsyncKeyState(VK_LBUTTON as i32);
+            GetAsyncKeyState(VK_RBUTTON as i32);
+        }
+        self.game_hidden_pid = None;
+        self.game_session = Some(performance::Session::start(pid, name));
+        self.event_until = Instant::now();
+        self.dirty = true;
+        self.tick();
+    }
+
+    fn close_game(&mut self) {
+        self.game_hidden_pid = self.game_pid.take();
+        if self.visible {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.visible = false;
+        }
+        self.game_session = None;
+        self.renderer.release_surface();
+        self.game_metrics = performance::Metrics::default();
+        self.event_until = Instant::now();
+        self.dirty = true;
+    }
+
+    fn set_interval(&mut self, interval: u32) {
+        if self.interval != interval {
+            self.interval = interval;
+            unsafe {
+                SetTimer(self.hwnd, TICK, interval, None);
+            }
+        }
+    }
+
+    fn click(&mut self, lp: LPARAM) {
+        let (x, y) = point_from_lparam(lp);
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        if let Some(slider) = self.drag_slider.take() {
+            self.action(Action::Volume(slider), x);
+            unsafe {
+                ReleaseCapture();
+            }
+        } else if let Some(action) = self
+            .hits
+            .iter()
+            .find(|hit| hit.rect.contains(x, y))
+            .map(|hit| hit.action.clone())
+        {
+            self.action(action, x);
+        } else if self.height <= 46.0 {
+            if !self.data.calls.is_empty() {
+                self.set_page(Page::Calls);
+            }
+            self.event_until = Instant::now() + EXPAND_TIME;
+        }
+        self.dirty = true;
+    }
+
+    fn begin_drag(&mut self, lp: LPARAM) {
+        let (x, y) = point_from_lparam(lp);
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        if let Some(slider) = self.hits.iter().find_map(|hit| match &hit.action {
+            Action::Volume(slider) if hit.rect.contains(x, y) => Some(*slider),
+            _ => None,
+        }) {
+            self.drag_slider = Some(slider);
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.action(Action::Volume(slider), x);
+        }
+    }
+
+    fn drag(&mut self, lp: LPARAM) {
+        if let Some(slider) = self.drag_slider {
+            let (x, _) = point_from_lparam(lp);
+            self.action(Action::Volume(slider), x as f32 / self.scale);
+        }
+    }
+
+    fn action(&mut self, action: Action, x: f32) {
+        match action {
+            Action::Page(page) => {
+                self.set_page(page);
+                self.event_until = self
+                    .event_until
+                    .max(Instant::now() + Duration::from_secs(4));
+            }
+            Action::Step(step) => {
+                self.page_index = self
+                    .page_index
+                    .saturating_add_signed(step as isize)
+                    .min(100)
+            }
+            Action::Settings => self.open_settings(),
+            Action::Command(command) => {
+                let _ = self.commands.send(command);
+            }
+            Action::Volume(slider) => {
+                let volume = (((x - slider.x) / slider.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                if self.data.audio.volume != Some(volume) {
+                    self.data.audio.volume = Some(volume);
+                    let _ = self.commands.send(Command::Volume(volume));
+                }
+            }
+            Action::Seek(slider) => {
+                let position = (((x - slider.x) / slider.w).clamp(0.0, 1.0)
+                    * self.data.media.duration_ms as f32)
+                    .round() as u64;
+                let _ = self.commands.send(Command::Seek(position));
+            }
+            Action::Launch(target) => launch(&target),
+            Action::Notice(app_id) => {
+                if !app_id.is_empty() {
+                    launch(&format!("shell:AppsFolder\\{app_id}"));
+                }
+            }
+            Action::OpenCall(hwnd) => calls::open_call(hwnd),
+            Action::TimerStart(minutes) => {
+                self.timer.start(Duration::from_secs(minutes as u64 * 60))
+            }
+            Action::TimerPause => self.timer.pause_resume(),
+            Action::TimerReset => self.timer = Countdown::default(),
+            Action::StopwatchToggle => self.stopwatch.toggle(),
+            Action::StopwatchReset => self.stopwatch = Stopwatch::default(),
+            Action::ToggleLyrics => {
+                if self.settings.lyrics_enabled {
+                    self.lyrics_visible = !self.lyrics_visible;
+                    self.settings.lyrics_show = self.lyrics_visible;
+                    if let Err(error) = self.settings.save() {
+                        self.data.message = format!("Unable to save lyrics preference · {error}");
+                    }
+                    if self.lyrics_visible && matches!(self.lyrics, lyrics::Lyrics::Offline) {
+                        self.lyrics_track = None;
+                    }
+                    self.set_page(Page::Now);
+                    self.event_until = if self.settings.lyrics_layout == "Bar" {
+                        Instant::now()
+                    } else {
+                        Instant::now() + EXPAND_TIME
+                    };
+                }
+            }
+            Action::LyricStep(step) => {
+                let index = self
+                    .lyric_index
+                    .saturating_add_signed(step as isize)
+                    .min(self.lyrics.lines().len().saturating_sub(1));
+                self.set_lyric_index(index, Instant::now());
+            }
+            Action::LyricOffset(step) => {
+                self.lyric_offset = (self.lyric_offset + step).clamp(-10000, 10000)
+            }
+            Action::AddPin => self.add_pin(),
+            Action::PickBattery(name) => {
+                self.settings.preferred_battery_device = name;
+                if let Err(error) = self.settings.save() {
+                    self.data.message = format!("Unable to save battery preference · {error}");
+                }
+                self.event_until = Instant::now() + EXPAND_TIME;
+            }
+            Action::GameToggle => self.toggle_game(),
+            Action::NotificationAccess => {
+                self.notification_request = UserNotificationListener::Current()
+                    .and_then(|listener| listener.RequestAccessAsync())
+                    .ok();
+                if self.notification_request.is_none() {
+                    launch("ms-settings:privacy-notifications");
+                }
+            }
+            Action::OpenDownloads => launch(&system::downloads_path().to_string_lossy()),
+        }
+        self.dirty = true;
+    }
+
+    fn add_pin(&mut self) {
+        if self.settings.pinned.len() >= 24 {
+            self.data.message = "Shortcut limit reached · remove a pin in Settings".into();
+            return;
+        }
+        unsafe {
+            KillTimer(self.hwnd, TICK);
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
+        self.visible = false;
+        self.picker_open = true;
+        let pin = settings_window::choose_shortcut(ptr::null_mut());
+        self.picker_open = false;
+        unsafe {
+            SetTimer(self.hwnd, TICK, self.interval, None);
+        }
+        if let Some(pin) = pin {
+            if !self
+                .settings
+                .pinned
+                .iter()
+                .any(|old| old.target.eq_ignore_ascii_case(&pin.target))
+            {
+                self.settings.pinned.push(pin);
+                if let Err(error) = self.settings.save() {
+                    self.data.message = format!("Unable to save shortcut · {error}");
+                }
+                self.page_index = self.settings.pinned.len().saturating_sub(1) / 6;
+            }
+        }
+        self.event_until = Instant::now() + EXPAND_TIME;
+        self.dirty = true;
+    }
+
+    fn tray(&self, add: bool) {
+        unsafe {
+            let mut icon: NOTIFYICONDATAW = mem::zeroed();
+            icon.cbSize = mem::size_of::<NOTIFYICONDATAW>() as u32;
+            icon.hWnd = self.hwnd;
+            icon.uID = 1;
+            icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            icon.uCallbackMessage = TRAY_MESSAGE;
+            icon.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+            for (dest, value) in icon
+                .szTip
+                .iter_mut()
+                .zip("Island · Right-click for settings".encode_utf16())
+            {
+                *dest = value;
+            }
+            Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &icon);
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if self.game_session.is_some() {
+            self.close_game();
+        }
+        if self.visible {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.visible = false;
+        }
+        settings_window::open(self.hwnd, &self.settings);
+    }
+
+    fn menu(&mut self) {
+        unsafe {
+            KillTimer(self.hwnd, TICK);
+            let menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, wide("Expand Island").as_ptr());
+            AppendMenuW(menu, MF_STRING, 2, wide("Settings").as_ptr());
+            if self.settings.lyrics_enabled {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | if self.lyrics_visible { MF_CHECKED } else { 0 },
+                    4,
+                    wide("Show lyrics").as_ptr(),
+                );
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+            AppendMenuW(menu, MF_STRING, 3, wide("Exit Island").as_ptr());
+            let mut cursor: POINT = mem::zeroed();
+            GetCursorPos(&mut cursor);
+            SetForegroundWindow(self.hwnd);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                cursor.x,
+                cursor.y,
+                0,
+                self.hwnd,
+                ptr::null(),
+            );
+            DestroyMenu(menu);
+            match selected {
+                1 => {
+                    self.event_until = Instant::now() + EXPAND_TIME;
+                    self.dirty = true;
+                }
+                2 => self.open_settings(),
+                4 => self.action(Action::ToggleLyrics, 0.0),
+                3 => {
+                    PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                }
+                _ => {}
+            }
+            PostMessageW(self.hwnd, WM_NULL, 0, 0);
+            SetTimer(self.hwnd, TICK, self.interval, None);
+        }
+    }
+}
+
+struct Animation {
+    from: (f32, f32),
+    target: (f32, f32),
+    started: Instant,
+}
+
+impl Animation {
+    fn new(width: f32, height: f32) -> Self {
+        Self {
+            from: (width, height),
+            target: (width, height),
+            started: Instant::now(),
+        }
+    }
+
+    fn update(
+        &mut self,
+        current: (f32, f32),
+        target: (f32, f32),
+        now: Instant,
+        duration: u64,
+    ) -> (f32, f32) {
+        if target != self.target {
+            self.from = current;
+            self.target = target;
+            self.started = now;
+        }
+        if duration == 0 {
+            return self.target;
+        }
+        let progress = (now.duration_since(self.started).as_secs_f32() * 1000.0 / duration as f32)
+            .clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - progress).powi(4);
+        (
+            self.from.0 + (self.target.0 - self.from.0) * ease,
+            self.from.1 + (self.target.1 - self.from.1) * ease,
+        )
+    }
+}
+
+fn placement(
+    work: RECT,
+    width: i32,
+    height: i32,
+    offset: i32,
+    calls: &[calls::CallState],
+) -> Option<(i32, i32)> {
+    let x = work.left + (work.right - work.left - width) / 2;
+    let y = (work.top + offset).min(work.bottom - height).max(work.top);
+    let floating: Vec<_> = calls
+        .iter()
+        .map(|call| call.bounds)
+        .filter(|[l, t, r, b]| {
+            r - l < (work.right - work.left) * 3 / 4
+                && b - t < (work.bottom - work.top) * 3 / 4
+                && *r > work.left
+                && *l < work.right
+                && *b > work.top
+                && *t < work.bottom
+        })
+        .collect();
+    let mut candidates = vec![(x, y)];
+    for [left, top, right, bottom] in &floating {
+        candidates.extend([
+            (x, bottom + 8),
+            (x, top - height - 8),
+            (left - width - 8, y),
+            (right + 8, y),
+        ]);
+    }
+    candidates.push((x, work.bottom - height - 8));
+    candidates.into_iter().find(|(x, y)| {
+        *x >= work.left
+            && *y >= work.top
+            && x + width <= work.right
+            && y + height <= work.bottom
+            && floating.iter().all(|[left, top, right, bottom]| {
+                x + width <= *left || *x >= *right || y + height <= *top || *y >= *bottom
+            })
+    })
+}
+
+fn monitor_info(
+    hwnd: HWND,
+    follow: bool,
+    previous: HMONITOR,
+) -> (HMONITOR, MONITORINFO, f32, bool) {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let monitor = if !follow {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+        } else if foreground.is_null() || foreground == hwnd {
+            if previous.is_null() {
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            } else {
+                previous
+            }
+        } else {
+            MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
+        };
+        let mut info: MONITORINFO = mem::zeroed();
+        info.cbSize = mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(monitor, &mut info);
+        let mut dpi = 96;
+        let mut y = 96;
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut y);
+        let scale = (dpi as f32 / 96.0).clamp(0.75, 3.0);
+        let mut fullscreen = false;
+        if !foreground.is_null()
+            && foreground != hwnd
+            && foreground != GetDesktopWindow()
+            && foreground != GetShellWindow()
+            && MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) == monitor
+        {
+            let mut bounds: RECT = mem::zeroed();
+            if DwmGetWindowAttribute(
+                foreground,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut bounds as *mut RECT).cast(),
+                mem::size_of::<RECT>() as u32,
+            ) < 0
+            {
+                GetWindowRect(foreground, &mut bounds);
+            }
+            let mut class = [0u16; 64];
+            let len =
+                GetClassNameW(foreground, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..len]);
+            let m = info.rcMonitor;
+            fullscreen = class != "Progman"
+                && class != "WorkerW"
+                && bounds.left <= m.left + 2
+                && bounds.top <= m.top + 2
+                && bounds.right >= m.right - 2
+                && bounds.bottom >= m.bottom - 2;
+        }
+        (monitor, info, scale, fullscreen)
+    }
+}
+
+#[derive(Default)]
+struct Countdown {
+    deadline: Option<Instant>,
+    paused: Option<Duration>,
+    finished: bool,
+}
+
+#[derive(Default)]
+struct Stopwatch {
+    started: Option<Instant>,
+    elapsed: Duration,
+}
+impl Stopwatch {
+    fn toggle(&mut self) {
+        if let Some(started) = self.started.take() {
+            self.elapsed += started.elapsed();
+        } else {
+            self.started = Some(Instant::now());
+        }
+    }
+    fn text(&self) -> String {
+        let elapsed = self.elapsed
+            + self
+                .started
+                .map(|start| start.elapsed())
+                .unwrap_or_default();
+        let seconds = elapsed.as_secs();
+        format!(
+            "{:02}:{:02}.{}",
+            seconds / 60,
+            seconds % 60,
+            elapsed.subsec_millis() / 100
+        )
+    }
+}
+
+impl Countdown {
+    fn active(&self) -> bool {
+        self.deadline.is_some() || self.paused.is_some()
+    }
+    fn start(&mut self, duration: Duration) {
+        self.deadline = Some(Instant::now() + duration);
+        self.paused = None;
+        self.finished = false;
+    }
+    fn remaining(&self) -> Duration {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .or(self.paused)
+            .unwrap_or_default()
+    }
+    fn pause_resume(&mut self) {
+        if let Some(deadline) = self.deadline.take() {
+            self.paused = Some(deadline.saturating_duration_since(Instant::now()));
+        } else if let Some(remaining) = self.paused.take() {
+            self.deadline = Some(Instant::now() + remaining);
+        }
+    }
+    fn finish_if_due(&mut self) -> bool {
+        if self
+            .deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.deadline = None;
+            self.finished = true;
+            return true;
+        }
+        false
+    }
+}
+
+fn duration_text(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds / 60) % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn clock() -> String {
+    unsafe {
+        let mut local: SYSTEMTIME = mem::zeroed();
+        GetLocalTime(&mut local);
+        let hour = local.wHour % 12;
+        format!(
+            "{}:{:02} {}",
+            if hour == 0 { 12 } else { hour },
+            local.wMinute,
+            if local.wHour < 12 { "AM" } else { "PM" }
+        )
+    }
+}
+
+fn launch(target: &str) {
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(target).as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn point_from_lparam(lp: LPARAM) -> (i32, i32) {
+    (lp as i16 as i32, (lp >> 16) as i16 as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_at(bounds: [i32; 4]) -> calls::CallState {
+        calls::CallState {
+            hwnd: 1,
+            app: "WhatsApp".into(),
+            caller: "Call".into(),
+            incoming: true,
+            muted: false,
+            actions: Vec::new(),
+            bounds,
+            app_id: String::new(),
+            avatar_path: String::new(),
+        }
+    }
+
+    #[test]
+    fn floating_call_keeps_the_island_clear() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(placement(work, 390, 310, 10, &[]), Some((765, 10)));
+        let call = call_at([710, 0, 1210, 210]);
+        let position = placement(work, 390, 310, 10, &[call]).unwrap();
+        assert!(position.1 >= 210);
+        assert!(position.1 + 310 <= work.bottom);
+    }
+
+    #[test]
+    fn expansion_starts_from_the_current_size() {
+        let now = Instant::now();
+        let mut animation = Animation::new(218.0, 38.0);
+        let target = (390.0, 310.0);
+        assert_eq!(
+            animation.update((218.0, 38.0), target, now, 240),
+            (218.0, 38.0)
+        );
+        let midpoint =
+            animation.update((218.0, 38.0), target, now + Duration::from_millis(120), 240);
+        assert!(midpoint.0 > 218.0 && midpoint.0 < 390.0);
+        assert_eq!(
+            animation.update(midpoint, target, now + Duration::from_millis(240), 240),
+            target
+        );
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_ERASEBKGND => return 1,
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TICK);
+            UnregisterHotKey(hwnd, GAME_HOTKEY);
+            UnregisterHotKey(hwnd, GAME_HOTKEY_ROW);
+            PostQuitMessage(0);
+            return 0;
+        }
+        WM_TIMER
+        | WM_LBUTTONUP
+        | WM_LBUTTONDOWN
+        | WM_MOUSEMOVE
+        | WM_RBUTTONUP
+        | WM_MOUSEWHEEL
+        | WM_HOTKEY
+        | TRAY_MESSAGE
+        | OPEN_SETTINGS
+        | settings_window::SETTINGS_CHANGED
+        | WM_DISPLAYCHANGE => {
+            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+            if state.is_null() {
+                return 0;
+            }
+            if (*state).picker_open
+                && matches!(msg, WM_TIMER | WM_HOTKEY | OPEN_SETTINGS | TRAY_MESSAGE)
+            {
+                return 0;
+            }
+            let app = &mut *state;
+            match msg {
+                WM_TIMER => app.tick(),
+                WM_LBUTTONUP => app.click(lp),
+                WM_LBUTTONDOWN => app.begin_drag(lp),
+                WM_MOUSEMOVE => app.drag(lp),
+                WM_RBUTTONUP => app.menu(),
+                WM_HOTKEY => {
+                    if wp as i32 == GAME_HOTKEY || wp as i32 == GAME_HOTKEY_ROW {
+                        app.toggle_game();
+                    }
+                }
+                OPEN_SETTINGS => app.open_settings(),
+                WM_MOUSEWHEEL => {
+                    if app.lyrics_visible && matches!(app.lyrics, lyrics::Lyrics::Plain(_)) {
+                        let step = if (wp >> 16) as i16 > 0 { -1 } else { 1 };
+                        app.action(Action::LyricStep(step), 0.0);
+                    } else if app.game_session.is_none()
+                        && app.page == Page::Now
+                        && app.settings.audio
+                    {
+                        let delta = (wp >> 16) as i16;
+                        let volume = (app.data.audio.volume.unwrap_or(50) as i32
+                            + if delta > 0 { 5 } else { -5 })
+                        .clamp(0, 100) as u8;
+                        app.data.audio.volume = Some(volume);
+                        let _ = app.commands.send(Command::Volume(volume));
+                        app.dirty = true;
+                    }
+                }
+                TRAY_MESSAGE => match lp as u32 {
+                    WM_RBUTTONUP => app.menu(),
+                    WM_LBUTTONUP => {
+                        app.event_until = Instant::now() + EXPAND_TIME;
+                        app.dirty = true;
+                    }
+                    WM_LBUTTONDBLCLK => app.open_settings(),
+                    _ => {}
+                },
+                settings_window::SETTINGS_CHANGED => {
+                    app.settings = *Box::from_raw(lp as *mut Settings);
+                    if !app.settings.timer {
+                        app.timer = Countdown::default();
+                        app.stopwatch = Stopwatch::default();
+                    }
+                    app.lyrics_visible = app.settings.lyrics_enabled && app.settings.lyrics_show;
+                    if !app.settings.gaming_overlay && app.game_session.is_some() {
+                        app.close_game();
+                    }
+                    app.register_hotkeys();
+                    let _ = app.commands.send(Command::Configure(app.settings.clone()));
+                    app.dirty = true;
+                    app.event_until = Instant::now() + EXPAND_TIME;
+                }
+                WM_DISPLAYCHANGE => app.dirty = true,
+                _ => {}
+            }
+            return 0;
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}

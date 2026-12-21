@@ -1,0 +1,848 @@
+use std::{cell::RefCell, collections::HashMap, fs, mem, path::PathBuf, ptr, sync::Arc};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, SIZE},
+    Graphics::{Gdi::*, GdiPlus::*},
+    Storage::FileSystem::SearchPathW,
+    System::Com::CoTaskMemFree,
+    UI::{
+        Shell::{
+            SHCreateMemStream, SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON,
+            SHGFI_LARGEICON, SHGFI_PIDL,
+        },
+        WindowsAndMessaging::{DestroyIcon, UpdateLayeredWindow, HICON, ULW_ALPHA},
+    },
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    fn gdip(self) -> RectF {
+        RectF {
+            X: self.x,
+            Y: self.y,
+            Width: self.w,
+            Height: self.h,
+        }
+    }
+}
+
+pub struct Renderer {
+    token: usize,
+    font: *mut GpFontFamily,
+    art: Option<Artwork>,
+    avatar: Option<Artwork>,
+    avatar_source: String,
+    icons: RefCell<HashMap<String, *mut GpBitmap>>,
+    fonts: RefCell<HashMap<(i32, bool), *mut GpFont>>,
+    surface: RefCell<Option<Surface>>,
+}
+
+struct Surface {
+    width: i32,
+    height: i32,
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    image: *mut GpBitmap,
+}
+impl Surface {
+    unsafe fn new(width: i32, height: i32) -> Option<Self> {
+        let mut info: BITMAPINFO = mem::zeroed();
+        info.bmiHeader.biSize = mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let mut pixels = ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
+        if bitmap.is_null() || pixels.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, bitmap);
+        let mut image = ptr::null_mut();
+        if GdipCreateBitmapFromScan0(
+            width,
+            height,
+            width * 4,
+            0x000e200b,
+            pixels.cast(),
+            &mut image,
+        ) != 0
+        {
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            dc,
+            bitmap,
+            old,
+            image,
+        })
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDisposeImage(self.image.cast());
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+struct Artwork {
+    bytes: Arc<Vec<u8>>,
+    image: *mut GpBitmap,
+    stream: *mut std::ffi::c_void,
+}
+
+impl Drop for Artwork {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.image.is_null() {
+                GdipDisposeImage(self.image.cast());
+            }
+            if !self.stream.is_null() {
+                let vtable = *(self.stream as *mut *mut *mut std::ffi::c_void);
+                let release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 =
+                    mem::transmute(*vtable.add(2));
+                release(self.stream);
+            }
+        }
+    }
+}
+
+impl Artwork {
+    fn new(bytes: Arc<Vec<u8>>) -> Option<Self> {
+        if bytes.is_empty() {
+            return None;
+        }
+        unsafe {
+            let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
+            if stream.is_null() {
+                return None;
+            }
+            let mut artwork = Self {
+                bytes,
+                image: ptr::null_mut(),
+                stream,
+            };
+            if GdipCreateBitmapFromStream(stream, &mut artwork.image) == 0 {
+                Some(artwork)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl Renderer {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let startup = GdiplusStartupInput {
+                GdiplusVersion: 1,
+                DebugEventCallback: 0,
+                SuppressBackgroundThread: 0,
+                SuppressExternalCodecs: 0,
+            };
+            let mut token = 0;
+            if GdiplusStartup(&mut token, &startup, ptr::null_mut()) != 0 {
+                return None;
+            }
+            let mut font = ptr::null_mut();
+            let name: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
+            if GdipCreateFontFamilyFromName(name.as_ptr(), ptr::null_mut(), &mut font) != 0 {
+                GdipGetGenericFontFamilySansSerif(&mut font);
+            }
+            Some(Self {
+                token,
+                font,
+                art: None,
+                avatar: None,
+                avatar_source: String::new(),
+                icons: RefCell::new(HashMap::new()),
+                fonts: RefCell::new(HashMap::new()),
+                surface: RefCell::new(None),
+            })
+        }
+    }
+
+    pub fn artwork(&mut self, bytes: &Arc<Vec<u8>>) {
+        if self
+            .art
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&a.bytes, bytes))
+        {
+            return;
+        }
+        self.art = Artwork::new(bytes.clone());
+    }
+
+    pub fn call_avatar(&mut self, source: &str) {
+        if source == self.avatar_source {
+            return;
+        }
+        self.avatar_source = source.into();
+        self.avatar = local_avatar(source).and_then(|bytes| Artwork::new(Arc::new(bytes)));
+    }
+
+    pub fn release_surface(&self) {
+        self.surface.borrow_mut().take();
+    }
+
+    pub fn frame(
+        &self,
+        hwnd: HWND,
+        x: i32,
+        y: i32,
+        w: f32,
+        h: f32,
+        scale: f32,
+        opacity: u8,
+        draw: impl FnOnce(&Canvas),
+    ) -> bool {
+        unsafe {
+            let width = (w * scale).ceil() as i32;
+            let height = (h * scale).ceil() as i32;
+            if width < 1 || height < 1 {
+                return false;
+            }
+            let mut surface = self.surface.borrow_mut();
+            if surface
+                .as_ref()
+                .is_none_or(|surface| surface.width != width || surface.height != height)
+            {
+                *surface = Surface::new(width, height);
+            }
+            let Some(surface) = surface.as_ref() else {
+                return false;
+            };
+            let mut graphics = ptr::null_mut();
+            let mut success = false;
+            if GdipGetImageGraphicsContext(surface.image.cast(), &mut graphics) == 0 {
+                GdipGraphicsClear(graphics, 0);
+                GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias8x8);
+                GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+                GdipScaleWorldTransform(graphics, scale, scale, MatrixOrderPrepend);
+                let canvas = Canvas {
+                    graphics,
+                    font: self.font,
+                    icons: &self.icons,
+                    fonts: &self.fonts,
+                    image: self
+                        .art
+                        .as_ref()
+                        .map(|a| a.image)
+                        .unwrap_or(ptr::null_mut()),
+                    avatar: self
+                        .avatar
+                        .as_ref()
+                        .map(|a| a.image)
+                        .unwrap_or(ptr::null_mut()),
+                };
+                draw(&canvas);
+                GdipDeleteGraphics(graphics);
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: opacity,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                success = UpdateLayeredWindow(
+                    hwnd,
+                    ptr::null_mut(),
+                    &POINT { x, y },
+                    &SIZE {
+                        cx: width,
+                        cy: height,
+                    },
+                    surface.dc,
+                    &POINT { x: 0, y: 0 },
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                ) != 0;
+            }
+            success
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.art = None;
+        self.avatar = None;
+        self.surface.get_mut().take();
+        unsafe {
+            for (_, image) in self.icons.get_mut().drain() {
+                if !image.is_null() {
+                    GdipDisposeImage(image.cast());
+                }
+            }
+            for (_, font) in self.fonts.get_mut().drain() {
+                GdipDeleteFont(font);
+            }
+            if !self.font.is_null() {
+                GdipDeleteFontFamily(self.font);
+            }
+            GdiplusShutdown(self.token);
+        }
+    }
+}
+
+pub struct Canvas<'a> {
+    graphics: *mut GpGraphics,
+    font: *mut GpFontFamily,
+    image: *mut GpBitmap,
+    avatar: *mut GpBitmap,
+    icons: &'a RefCell<HashMap<String, *mut GpBitmap>>,
+    fonts: &'a RefCell<HashMap<(i32, bool), *mut GpFont>>,
+}
+
+impl Canvas<'_> {
+    pub fn headphones(&self, x: f32, y: f32, color: u32) {
+        unsafe {
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(color, 1.8, UnitPixel, &mut pen) == 0 {
+                GdipDrawArc(self.graphics, pen, x + 1.0, y, 16.0, 16.0, 180.0, 180.0);
+                GdipDeletePen(pen);
+            }
+        }
+        self.rounded(Rect::new(x, y + 7.0, 4.6, 8.0), 2.0, color, None);
+        self.rounded(Rect::new(x + 14.0, y + 7.0, 4.6, 8.0), 2.0, color, None);
+    }
+    pub fn rounded(&self, rect: Rect, radius: f32, fill: u32, stroke: Option<u32>) {
+        unsafe {
+            let path = round_path(rect, radius);
+            if path.is_null() {
+                return;
+            }
+            let brush = solid(fill);
+            GdipFillPath(self.graphics, brush.cast(), path);
+            GdipDeleteBrush(brush.cast());
+            if let Some(color) = stroke {
+                let mut pen = ptr::null_mut();
+                if GdipCreatePen1(color, 1.0, UnitPixel, &mut pen) == 0 {
+                    GdipDrawPath(self.graphics, pen, path);
+                    GdipDeletePen(pen);
+                }
+            }
+            GdipDeletePath(path);
+        }
+    }
+
+    pub fn circle(&self, x: f32, y: f32, diameter: f32, fill: u32) {
+        unsafe {
+            let brush = solid(fill);
+            GdipFillEllipse(self.graphics, brush.cast(), x, y, diameter, diameter);
+            GdipDeleteBrush(brush.cast());
+        }
+    }
+
+    pub fn gradient(&self, rect: Rect, radius: f32, colors: [u32; 3], phase: f32, border: u32) {
+        unsafe {
+            let path = round_path(rect, radius);
+            let angle = 30.0 + 120.0 * (phase * 0.47).sin();
+            let mut brush = ptr::null_mut();
+            if GdipCreateLineBrushFromRectWithAngle(
+                &rect.gdip(),
+                colors[0],
+                colors[2],
+                angle,
+                1,
+                WrapModeTileFlipXY,
+                &mut brush,
+            ) == 0
+            {
+                let midpoint = 0.48 + 0.26 * phase.sin();
+                GdipSetLinePresetBlend(brush, colors.as_ptr(), [0.0, midpoint, 1.0].as_ptr(), 3);
+                GdipFillPath(self.graphics, brush.cast(), path);
+                GdipDeleteBrush(brush.cast());
+            }
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(border, 1.0, UnitPixel, &mut pen) == 0 {
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+    }
+
+    pub fn text(&self, value: &str, rect: Rect, size: f32, color: u32, bold: bool, center: bool) {
+        self.draw_text(value, rect, size, color, bold, center, false);
+    }
+
+    pub fn wrapped(
+        &self,
+        value: &str,
+        rect: Rect,
+        size: f32,
+        color: u32,
+        bold: bool,
+        center: bool,
+    ) {
+        self.draw_text(value, rect, size, color, bold, center, true);
+    }
+
+    fn draw_text(
+        &self,
+        value: &str,
+        rect: Rect,
+        size: f32,
+        color: u32,
+        bold: bool,
+        center: bool,
+        wrap: bool,
+    ) {
+        if value.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 || self.font.is_null() {
+            return;
+        }
+        let value: Vec<u16> = value.encode_utf16().collect();
+        unsafe {
+            let key = ((size * 10.0).round() as i32, bold);
+            let mut fonts = self.fonts.borrow_mut();
+            let font = *fonts.entry(key).or_insert_with(|| {
+                let mut font = ptr::null_mut();
+                GdipCreateFont(
+                    self.font,
+                    size,
+                    if bold {
+                        FontStyleBold
+                    } else {
+                        FontStyleRegular
+                    },
+                    UnitPixel,
+                    &mut font,
+                );
+                font
+            });
+            if font.is_null() {
+                return;
+            }
+            let mut format = ptr::null_mut();
+            GdipCreateStringFormat(
+                if wrap { 0 } else { StringFormatFlagsNoWrap },
+                0,
+                &mut format,
+            );
+            GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
+            GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+            GdipSetStringFormatAlign(
+                format,
+                if center {
+                    StringAlignmentCenter
+                } else {
+                    StringAlignmentNear
+                },
+            );
+            let brush = solid(color);
+            GdipDrawString(
+                self.graphics,
+                value.as_ptr(),
+                value.len() as i32,
+                font,
+                &rect.gdip(),
+                format,
+                brush.cast(),
+            );
+            GdipDeleteBrush(brush.cast());
+            GdipDeleteStringFormat(format);
+        }
+    }
+
+    pub fn clip(&self, rect: Rect, draw: impl FnOnce()) {
+        unsafe {
+            let mut state = 0;
+            GdipSaveGraphics(self.graphics, &mut state);
+            GdipSetClipRect(
+                self.graphics,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                CombineModeIntersect,
+            );
+            draw();
+            GdipRestoreGraphics(self.graphics, state);
+        }
+    }
+
+    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: u32) {
+        unsafe {
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(color, thickness, UnitPixel, &mut pen) == 0 {
+                GdipSetPenStartCap(pen, LineCapRound);
+                GdipSetPenEndCap(pen, LineCapRound);
+                GdipDrawLine(self.graphics, pen, x1, y1, x2, y2);
+                GdipDeletePen(pen);
+            }
+        }
+    }
+
+    pub fn disc(&self, rect: Rect, tint: u32, angle: f32) {
+        let d = rect.w.min(rect.h);
+        self.circle(rect.x, rect.y, d, 0xff090b14);
+        unsafe {
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(0x60d7dfff, 0.8, UnitPixel, &mut pen) == 0 {
+                for inset in [2.0, 5.0, 8.0] {
+                    GdipDrawEllipse(
+                        self.graphics,
+                        pen,
+                        rect.x + inset,
+                        rect.y + inset,
+                        d - inset * 2.0,
+                        d - inset * 2.0,
+                    );
+                }
+                GdipDeletePen(pen);
+            }
+            let mut saved = 0;
+            GdipSaveGraphics(self.graphics, &mut saved);
+            GdipTranslateWorldTransform(
+                self.graphics,
+                rect.x + d / 2.0,
+                rect.y + d / 2.0,
+                MatrixOrderPrepend,
+            );
+            GdipRotateWorldTransform(self.graphics, angle, MatrixOrderPrepend);
+            let inset = d * 0.12;
+            let art = Rect::new(
+                -d / 2.0 + inset,
+                -d / 2.0 + inset,
+                d - 2.0 * inset,
+                d - 2.0 * inset,
+            );
+            if !self.image.is_null() {
+                self.image_at(self.image, art, art.w / 2.0);
+            } else {
+                self.circle(art.x, art.y, art.w, tint);
+                self.text("♫", art, d * 0.28, 0xff0a1424, true, true);
+            }
+            GdipRestoreGraphics(self.graphics, saved);
+        }
+        let hub = (d * 0.08).max(3.0);
+        self.circle(
+            rect.x + (d - hub) / 2.0,
+            rect.y + (d - hub) / 2.0,
+            hub,
+            0xff10131b,
+        );
+    }
+
+    pub fn app_icon(
+        &self,
+        key: &str,
+        target: &str,
+        icon_uri: &str,
+        name: &str,
+        rect: Rect,
+        theme: crate::config::Theme,
+    ) {
+        let image = {
+            let mut icons = self.icons.borrow_mut();
+            if icons.len() >= 64 && !icons.contains_key(key) {
+                if let Some(old) = icons.keys().next().cloned() {
+                    if let Some(image) = icons.remove(&old) {
+                        if !image.is_null() {
+                            unsafe {
+                                GdipDisposeImage(image.cast());
+                            }
+                        }
+                    }
+                }
+            }
+            *icons
+                .entry(key.to_owned())
+                .or_insert_with(|| icon_bitmap(target, icon_uri))
+        };
+        if image.is_null() {
+            self.rounded(rect, 10.0, theme.border, None);
+            self.text(
+                &name
+                    .chars()
+                    .next()
+                    .unwrap_or('A')
+                    .to_uppercase()
+                    .to_string(),
+                rect,
+                rect.h * 0.5,
+                theme.accent,
+                true,
+                true,
+            );
+        } else {
+            unsafe {
+                GdipDrawImageRect(self.graphics, image.cast(), rect.x, rect.y, rect.w, rect.h);
+            }
+        }
+    }
+
+    pub fn caller(&self, rect: Rect, fallback: u32, tint: u32) {
+        self.circle(rect.x, rect.y, rect.w, fallback);
+        if self.avatar.is_null() {
+            self.text("☎", rect, 23.0, tint, true, true);
+        } else {
+            self.image_at(self.avatar, rect, rect.w / 2.0);
+        }
+    }
+
+    fn image_at(&self, image: *mut GpBitmap, rect: Rect, radius: f32) {
+        unsafe {
+            let mut width = 0;
+            let mut height = 0;
+            GdipGetImageWidth(image.cast(), &mut width);
+            GdipGetImageHeight(image.cast(), &mut height);
+            if width == 0 || height == 0 {
+                return;
+            }
+            let size = width.min(height) as f32;
+            let path = round_path(rect, radius);
+            GdipSetClipPath(self.graphics, path, CombineModeReplace);
+            GdipDrawImageRectRect(
+                self.graphics,
+                image.cast(),
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                (width as f32 - size) / 2.0,
+                (height as f32 - size) / 2.0,
+                size,
+                size,
+                UnitPixel,
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+            );
+            GdipResetClip(self.graphics);
+            GdipDeletePath(path);
+        }
+    }
+
+    pub fn battery(
+        &self,
+        x: f32,
+        y: f32,
+        percent: u8,
+        charging: bool,
+        theme: crate::config::Theme,
+    ) {
+        self.rounded(
+            Rect::new(x, y, 23.0, 11.0),
+            3.0,
+            0x00000000,
+            Some(theme.muted),
+        );
+        self.rounded(
+            Rect::new(x + 24.0, y + 3.5, 2.0, 4.0),
+            1.0,
+            theme.muted,
+            None,
+        );
+        let fill = ((percent as f32 / 100.0) * 19.0).max(1.0);
+        self.rounded(
+            Rect::new(x + 2.0, y + 2.0, fill, 7.0),
+            2.0,
+            if charging {
+                theme.positive
+            } else if percent < 20 {
+                theme.danger
+            } else {
+                theme.accent
+            },
+            None,
+        );
+    }
+}
+
+fn icon_bitmap(target: &str, uri: &str) -> *mut GpBitmap {
+    if target.is_empty() {
+        return ptr::null_mut();
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    unsafe {
+        let mut icon: HICON = ptr::null_mut();
+        let mut info: SHFILEINFOW = mem::zeroed();
+        let flags = SHGFI_ICON | SHGFI_LARGEICON;
+        let path = PathBuf::from(target);
+        let is_file = path.is_absolute() && !target.starts_with("\\\\");
+        let path = if is_file {
+            Some(target.to_owned())
+        } else if target.to_ascii_lowercase().ends_with(".exe") && !target.contains(['\\', '/']) {
+            let mut output = [0u16; 1024];
+            let size = SearchPathW(
+                ptr::null(),
+                wide(target).as_ptr(),
+                ptr::null(),
+                output.len() as u32,
+                output.as_mut_ptr(),
+                ptr::null_mut(),
+            );
+            (size > 0 && size < output.len() as u32)
+                .then(|| String::from_utf16_lossy(&output[..size as usize]))
+        } else {
+            None
+        };
+        if let Some(path) = path {
+            if SHGetFileInfoW(
+                wide(&path).as_ptr(),
+                0,
+                &mut info,
+                mem::size_of::<SHFILEINFOW>() as u32,
+                flags,
+            ) != 0
+            {
+                icon = info.hIcon;
+            }
+        } else if !target.contains("://") && !target.starts_with("\\\\") {
+            let shell = if target == "ms-settings:" {
+                "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".to_owned()
+            } else if target.starts_with("shell:") {
+                target.to_owned()
+            } else {
+                format!("shell:AppsFolder\\{target}")
+            };
+            let mut pidl = ptr::null_mut();
+            if SHParseDisplayName(
+                wide(&shell).as_ptr(),
+                ptr::null_mut(),
+                &mut pidl,
+                0,
+                ptr::null_mut(),
+            ) >= 0
+                && !pidl.is_null()
+            {
+                if SHGetFileInfoW(
+                    pidl.cast(),
+                    0,
+                    &mut info,
+                    mem::size_of::<SHFILEINFOW>() as u32,
+                    flags | SHGFI_PIDL,
+                ) != 0
+                {
+                    icon = info.hIcon;
+                }
+                CoTaskMemFree(pidl.cast());
+            }
+        }
+        let mut bitmap = ptr::null_mut();
+        if !icon.is_null() {
+            GdipCreateBitmapFromHICON(icon, &mut bitmap);
+            DestroyIcon(icon);
+        }
+        if bitmap.is_null() {
+            if let Some((family, _)) = target.split_once('!') {
+                if let Some(relative) = uri.strip_prefix("ms-appdata:///local/") {
+                    if !relative.contains("..") && !family.contains(['\\', '/', ':']) {
+                        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+                            let path = PathBuf::from(root)
+                                .join("Packages")
+                                .join(family)
+                                .join("LocalState")
+                                .join(relative);
+                            if path.is_file() {
+                                GdipCreateBitmapFromFile(
+                                    wide(&path.to_string_lossy()).as_ptr(),
+                                    &mut bitmap,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bitmap
+    }
+}
+
+fn local_avatar(source: &str) -> Option<Vec<u8>> {
+    if source.is_empty() {
+        return None;
+    }
+    let value = source.strip_prefix("file:///").unwrap_or(source);
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.as_bytes().iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = (bytes.next()? as char).to_digit(16)?;
+            let low = (bytes.next()? as char).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let path = PathBuf::from(String::from_utf8(decoded).ok()?);
+    if !path.is_absolute() {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let root = fs::canonicalize(root).ok()?;
+    let path = fs::canonicalize(path).ok()?;
+    if !path.starts_with(root) || fs::metadata(&path).ok()?.len() > 2_000_000 {
+        return None;
+    }
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" => fs::read(path).ok(),
+        _ => None,
+    }
+}
+
+unsafe fn solid(color: u32) -> *mut GpSolidFill {
+    let mut brush = ptr::null_mut();
+    GdipCreateSolidFill(color, &mut brush);
+    brush
+}
+
+unsafe fn round_path(rect: Rect, radius: f32) -> *mut GpPath {
+    let mut path = ptr::null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path) != 0 {
+        return ptr::null_mut();
+    }
+    let radius = radius.max(0.1).min(rect.h / 2.0).min(rect.w / 2.0);
+    let d = radius * 2.0;
+    GdipAddPathArc(path, rect.x, rect.y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, rect.x + rect.w - d, rect.y, d, d, 270.0, 90.0);
+    GdipAddPathArc(
+        path,
+        rect.x + rect.w - d,
+        rect.y + rect.h - d,
+        d,
+        d,
+        0.0,
+        90.0,
+    );
+    GdipAddPathArc(path, rect.x, rect.y + rect.h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    path
+}
