@@ -6,7 +6,7 @@ Island is a portable Windows 11 dynamic-island utility written in Rust using the
 
 Download [Island.exe](Island.exe) and open it, or run `Island.exe --settings` to open preferences directly. Hover over the pill at the top of your active screen to expand it. Right-click the pill or tray icon to open settings or exit. The launcher has an **Add shortcut** tile that opens the Windows file picker.
 
-The settings window includes OLED, moving Shorekeeper and Red Rose gradients, custom colors, adjustable UI/text scale and animation speed, idle opacity, lyric layout, Windows startup, feature switches, notification filters, pinned shortcuts, and timer duration. Preferences are saved to `%LOCALAPPDATA%\Island\settings.json`. Enable **Start with Windows** to launch Dynamo automatically when you sign in. Set idle opacity to 100% to disable dimming.
+The dark-themed tabbed settings window includes a live island preview, OLED, moving Shorekeeper and Red Rose gradients, custom color pickers, adjustable UI/text scale, spring/smooth/crisp motion styles and animation speed, idle opacity, lyric layout, Windows startup, feature switches, notification filters, visual pinned shortcut management, and timer duration. Preferences are saved to `%LOCALAPPDATA%\Island\settings.json`. Enable **Start with Windows** to launch Dynamo automatically when you sign in. Set idle opacity to 100% to disable dimming.
 
 Click the accessory charge indicator or open **Tools → Headset & devices** and select the accessory whose battery should stay pinned in the island.
 

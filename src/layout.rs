@@ -6,6 +6,7 @@ use crate::{
     performance::Metrics,
     system::{Command, DeviceBattery, Snapshot},
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -73,6 +74,27 @@ pub struct View<'a> {
     pub disc_angle: f32,
     pub gaming: bool,
     pub game: &'a Metrics,
+    pub expand_progress: f32,
+    pub tab_pos: f32,
+    pub page_fade: f32,
+    pub page_slide: f32,
+    pub hover_weights: &'a HashMap<u64, f32>,
+    pub eq_bars: [f32; 4],
+    pub seek_preview: Option<f32>,
+}
+
+pub fn hit_key(page: Page, rect: Rect) -> u64 {
+    let p = page as u64;
+    let x = (rect.x.round() as i64 & 0xffff) as u64;
+    let y = (rect.y.round() as i64 & 0xffff) as u64;
+    let w = (rect.w.round() as i64 & 0xffff) as u64;
+    let h = (rect.h.round() as i64 & 0xffff) as u64;
+    (p << 56) | (x << 40) | (y << 24) | (w << 12) | h
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl View<'_> {
@@ -237,15 +259,16 @@ impl View<'_> {
             .or_else(|| self.data.bluetooth.first())
     }
 
-    pub fn draw(&self, c: &Canvas, w: f32, h: f32, expanded: bool) -> Vec<Hit> {
+    pub fn draw(&self, c: &Canvas, w: f32, h: f32, interactive: bool) -> Vec<Hit> {
         let t = Theme::from_settings(self.settings);
-        let radius = if h <= 55.0 {
-            h / 2.0
-        } else if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
+        let progress = self.expand_progress.clamp(0.0, 1.0);
+        let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
             21.0
         } else {
             27.0
         };
+        let compact_radius = (h / 2.0).min(22.0);
+        let radius = compact_radius + (target_radius - compact_radius) * smoothstep(0.0, 0.45, progress);
         let r = Rect::new(0.8, 0.8, w - 1.6, h - 1.6);
         if let Some(gradient) = t.gradient {
             c.gradient(
@@ -263,47 +286,86 @@ impl View<'_> {
             c.rounded(r, radius, t.background, Some(t.border));
         }
         let mut hits = Vec::new();
-        if !expanded {
-            self.compact(c, t, w, h);
-            return hits;
-        }
-        if self.gaming {
-            self.game_panel(c, t, w, h, &mut hits);
-            return hits;
-        }
-        let side = self.page == Page::Now && self.lyrics_panel() && self.lyrics_sideways;
-        let body_w = w.min(self.settings.width as f32);
-        self.header(c, t, body_w, &mut hits);
-        match self.page {
-            Page::Now => {
-                self.now(c, t, body_w, &mut hits);
-                if self.lyrics_panel() {
-                    let lyric_rect = if side {
-                        Rect::new(body_w + 3.0, 12.0, w - body_w - 15.0, h - 24.0)
-                    } else {
-                        Rect::new(12.0, self.now_height() - 3.0, w - 24.0, 244.0)
-                    };
-                    self.lyric_panel(c, t, lyric_rect, &mut hits);
+        let clip_rect = Rect::new(1.5, 1.5, (w - 3.0).max(1.0), (h - 3.0).max(1.0));
+        c.clip_rounded(clip_rect, (radius - 0.8).max(1.0), || {
+            if progress < 0.44 {
+                let compact_alpha = 1.0 - smoothstep(0.0, 0.40, progress);
+                c.with_alpha(compact_alpha, || {
+                    self.compact(c, t, w, h);
+                });
+            }
+            if progress > 0.08 {
+                let panel_alpha = smoothstep(0.10, 0.88, progress);
+                let target_w = self.expanded_width();
+                let dx = (w - target_w) / 2.0;
+                c.with_alpha(panel_alpha, || {
+                    c.translated(dx, 0.0, || {
+                        if self.gaming {
+                            self.game_panel(c, t, target_w, self.height(), &mut hits);
+                            return;
+                        }
+                        let side =
+                            self.page == Page::Now && self.lyrics_panel() && self.lyrics_sideways;
+                        let body_w = target_w.min(self.settings.width as f32);
+                        self.header(c, t, body_w, &mut hits);
+                        c.with_alpha(self.page_fade, || {
+                            c.translated(self.page_slide, 0.0, || match self.page {
+                                Page::Now => {
+                                    self.now(c, t, body_w, &mut hits);
+                                    if self.lyrics_panel() {
+                                        let target_h = self.height();
+                                        let lyric_rect = if side {
+                                            Rect::new(
+                                                body_w + 3.0,
+                                                12.0,
+                                                target_w - body_w - 15.0,
+                                                target_h - 24.0,
+                                            )
+                                        } else {
+                                            Rect::new(
+                                                12.0,
+                                                self.now_height() - 3.0,
+                                                target_w - 24.0,
+                                                244.0,
+                                            )
+                                        };
+                                        self.lyric_panel(c, t, lyric_rect, &mut hits);
+                                    }
+                                }
+                                Page::Inbox => self.inbox(c, t, body_w, &mut hits),
+                                Page::Tools => self.tools(c, t, body_w, &mut hits),
+                                Page::Apps => self.apps(c, t, body_w, &mut hits),
+                                Page::Calls => self.calls(c, t, body_w, &mut hits),
+                                Page::Outputs => self.outputs(c, t, body_w, &mut hits),
+                                Page::Bluetooth => self.bluetooth(c, t, body_w, &mut hits),
+                                Page::Downloads => self.downloads(c, t, body_w, &mut hits),
+                            });
+                        });
+                        if !self.data.message.is_empty() {
+                            c.text(
+                                &self.data.message,
+                                Rect::new(14.0, self.height() - 25.0, body_w - 28.0, 21.0),
+                                12.0,
+                                t.danger,
+                                true,
+                                true,
+                            );
+                        }
+                    });
+                });
+                if !interactive {
+                    hits.clear();
+                } else if dx.abs() > 0.05 {
+                    for hit in &mut hits {
+                        hit.rect.x += dx;
+                        match &mut hit.action {
+                            Action::Volume(r) | Action::Seek(r) => r.x += dx,
+                            _ => {}
+                        }
+                    }
                 }
             }
-            Page::Inbox => self.inbox(c, t, body_w, &mut hits),
-            Page::Tools => self.tools(c, t, body_w, &mut hits),
-            Page::Apps => self.apps(c, t, body_w, &mut hits),
-            Page::Calls => self.calls(c, t, body_w, &mut hits),
-            Page::Outputs => self.outputs(c, t, body_w, &mut hits),
-            Page::Bluetooth => self.bluetooth(c, t, body_w, &mut hits),
-            Page::Downloads => self.downloads(c, t, body_w, &mut hits),
-        }
-        if !self.data.message.is_empty() {
-            c.text(
-                &self.data.message,
-                Rect::new(14.0, self.height() - 25.0, body_w - 28.0, 21.0),
-                12.0,
-                t.danger,
-                true,
-                true,
-            );
-        }
+        });
         hits
     }
 
@@ -447,14 +509,33 @@ impl View<'_> {
             });
             return;
         }
+        let show_eq = playing && !self.inline_lyrics() && available >= 92.0;
+        let text_w = if show_eq {
+            (available - 24.0).max(18.0)
+        } else {
+            available
+        };
         c.text(
             &text,
-            Rect::new(left, y + 5.0, (w - right - left - 2.0).max(18.0), 34.0),
+            Rect::new(left, y + 5.0, text_w, 34.0),
             if playing { 14.5 } else { 15.0 },
             t.text,
             true,
             false,
         );
+        if show_eq {
+            let eq_x = left + text_w + 4.0;
+            for (i, &level) in self.eq_bars.iter().enumerate() {
+                let bh = (3.5 + level.clamp(0.0, 1.0) * 11.5).round();
+                let by = y + 22.0 - bh / 2.0;
+                c.rounded(
+                    Rect::new(eq_x + i as f32 * 4.5, by, 2.5, bh),
+                    1.25,
+                    t.accent,
+                    None,
+                );
+            }
+        }
     }
 
     fn header(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
@@ -543,6 +624,13 @@ impl View<'_> {
             0x50101825,
             None,
         );
+        let indicator_x = 15.0 + self.tab_pos.clamp(0.0, 3.0) * tabw;
+        c.rounded(
+            Rect::new(indicator_x, 50.0, tabw - 6.0, 34.0),
+            10.0,
+            with_alpha(t.accent, 45),
+            Some(with_alpha(t.accent, 150)),
+        );
         for (i, (page, label)) in tabs.into_iter().enumerate() {
             let active = self.page == page
                 || (page == Page::Now && self.page == Page::Outputs)
@@ -552,17 +640,40 @@ impl View<'_> {
             } else {
                 label.into()
             };
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(15.0 + i as f32 * tabw, 50.0, tabw - 6.0, 34.0),
+            let rect = Rect::new(15.0 + i as f32 * tabw, 50.0, tabw - 6.0, 34.0);
+            let hover = self.hover_weight(rect);
+            if !active && hover > 0.02 {
+                c.rounded(
+                    rect,
+                    10.0,
+                    with_alpha(t.accent, (26.0 * hover).round() as u32),
+                    None,
+                );
+            }
+            c.text(
                 &label,
-                Action::Page(page),
+                rect,
+                13.0,
+                if active { t.accent } else { t.text },
                 active,
-                None,
+                true,
             );
+            hits.push(Hit {
+                rect,
+                action: Action::Page(page),
+            });
         }
+    }
+
+    fn hover_weight(&self, rect: Rect) -> f32 {
+        let key = hit_key(self.page, rect);
+        self.hover_weights.get(&key).copied().unwrap_or_else(|| {
+            if rect.contains(self.pointer.0, self.pointer.1) {
+                1.0
+            } else {
+                0.0
+            }
+        })
     }
 
     fn button(
@@ -576,24 +687,26 @@ impl View<'_> {
         active: bool,
         color: Option<u32>,
     ) {
-        let hovered = rect.contains(self.pointer.0, self.pointer.1);
-        let fill = if active {
-            with_alpha(t.accent, 45)
-        } else if hovered {
-            with_alpha(t.accent, 29)
+        let hover = self.hover_weight(rect);
+        if active {
+            let alpha = (45.0 + 22.0 * hover).round() as u32;
+            c.rounded(
+                rect,
+                10.0,
+                with_alpha(t.accent, alpha),
+                Some(with_alpha(t.accent, 150)),
+            );
         } else {
-            0x161e2940
-        };
-        c.rounded(
-            rect,
-            10.0,
-            fill,
-            if active {
-                Some(with_alpha(t.accent, 150))
-            } else {
-                None
-            },
-        );
+            c.rounded(rect, 10.0, 0x161e2940, None);
+            if hover > 0.02 {
+                c.rounded(
+                    rect,
+                    10.0,
+                    with_alpha(t.accent, (32.0 * hover).round() as u32),
+                    Some(with_alpha(t.accent, (68.0 * hover).round() as u32)),
+                );
+            }
+        }
         c.text(
             label,
             rect,
@@ -612,6 +725,19 @@ impl View<'_> {
             with_alpha(t.card, 226),
             Some(with_alpha(t.border, 130)),
         );
+    }
+
+    fn hover_card(&self, c: &Canvas, t: Theme, rect: Rect) {
+        Self::card(c, t, rect);
+        let hover = self.hover_weight(rect);
+        if hover > 0.02 {
+            c.rounded(
+                rect,
+                16.0,
+                with_alpha(t.accent, (22.0 * hover).round() as u32),
+                Some(with_alpha(t.accent, (90.0 * hover).round() as u32)),
+            );
+        }
     }
 
     fn now(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
@@ -678,15 +804,28 @@ impl View<'_> {
             }
             let timeline = Rect::new(25.0, y + 105.0, w - 50.0, 22.0);
             let duration = track.duration_ms;
-            let position = track.position();
-            let ratio = if duration > 0 {
+            let position = if let Some(preview) = self.seek_preview {
+                (preview * duration as f32).round() as u64
+            } else {
+                track.position()
+            };
+            let ratio = if let Some(preview) = self.seek_preview {
+                preview.clamp(0.0, 1.0)
+            } else if duration > 0 {
                 (position as f32 / duration as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
+            let tl_hover = if duration > 0 {
+                self.hover_weight(timeline)
+            } else {
+                0.0
+            };
+            let bar_h = 5.0 + 1.8 * tl_hover;
+            let bar_y = timeline.y + 11.5 - bar_h / 2.0;
             c.rounded(
-                Rect::new(timeline.x, timeline.y + 9.0, timeline.w, 5.0),
-                2.5,
+                Rect::new(timeline.x, bar_y, timeline.w, bar_h),
+                bar_h / 2.0,
                 with_alpha(t.muted, 82),
                 None,
             );
@@ -694,14 +833,20 @@ impl View<'_> {
                 c.rounded(
                     Rect::new(
                         timeline.x,
-                        timeline.y + 9.0,
+                        bar_y,
                         (timeline.w * ratio).max(2.0),
-                        5.0,
+                        bar_h,
                     ),
-                    2.5,
+                    bar_h / 2.0,
                     t.accent,
                     None,
                 );
+            }
+            if duration > 0 && (tl_hover > 0.05 || self.seek_preview.is_some()) {
+                let knob = 8.0 + 3.0 * tl_hover.max(if self.seek_preview.is_some() { 1.0 } else { 0.0 });
+                let kx = (timeline.x + timeline.w * ratio - knob / 2.0)
+                    .clamp(timeline.x, timeline.x + timeline.w - knob);
+                c.circle(kx, timeline.y + 11.5 - knob / 2.0, knob, t.text);
             }
             if duration > 0 {
                 hits.push(Hit {
@@ -766,6 +911,7 @@ impl View<'_> {
                 Some(t.muted),
             );
             let slider = Rect::new(25.0, y + 39.0, w - 125.0, 30.0);
+            let sl_hover = self.hover_weight(slider);
             c.rounded(
                 Rect::new(slider.x, slider.y + 10.0, slider.w, 9.0),
                 4.5,
@@ -783,10 +929,11 @@ impl View<'_> {
                 t.accent,
                 None,
             );
+            let knob = 15.0 + 2.5 * sl_hover;
             c.circle(
-                slider.x + (slider.w - 15.0) * volume as f32 / 100.0,
-                slider.y + 7.0,
-                15.0,
+                slider.x + (slider.w - knob) * volume as f32 / 100.0,
+                slider.y + 14.5 - knob / 2.0,
+                knob,
                 t.text,
             );
             hits.push(Hit {
@@ -989,7 +1136,7 @@ impl View<'_> {
         for (row, n) in notices.iter().skip(page * 3).take(3).enumerate() {
             let y = Self::HEADER + row as f32 * 76.0;
             let rect = Rect::new(12.0, y, w - 24.0, 69.0);
-            Self::card(c, t, rect);
+            self.hover_card(c, t, rect);
             c.app_icon(
                 &format!("notification:{}", n.app_id),
                 &n.app_id,
@@ -1156,7 +1303,7 @@ impl View<'_> {
             let mut x = 12.0;
             if self.settings.bluetooth {
                 let rect = Rect::new(x, y, bw, 65.0);
-                Self::card(c, t, rect);
+                self.hover_card(c, t, rect);
                 c.text(
                     "Headset & devices ›",
                     Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
@@ -1193,7 +1340,7 @@ impl View<'_> {
             }
             if self.settings.downloads {
                 let rect = Rect::new(x, y, bw, 65.0);
-                Self::card(c, t, rect);
+                self.hover_card(c, t, rect);
                 c.text(
                     "Downloads ›",
                     Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
@@ -1244,7 +1391,7 @@ impl View<'_> {
             let x = 12.0 + (row % 2) as f32 * (bw + 6.0);
             let y = Self::HEADER + (row / 2) as f32 * 62.0;
             let rect = Rect::new(x, y, bw, 55.0);
-            Self::card(c, t, rect);
+            self.hover_card(c, t, rect);
             if let Some(pin) = self.settings.pinned.get(index) {
                 c.app_icon(
                     &format!("pin:{}", pin.target),

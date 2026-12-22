@@ -1,4 +1,11 @@
-use std::{cell::RefCell, collections::HashMap, fs, mem, path::PathBuf, ptr, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fs, mem,
+    path::PathBuf,
+    ptr,
+    sync::Arc,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, SIZE},
     Graphics::{Gdi::*, GdiPlus::*},
@@ -230,68 +237,105 @@ impl Renderer {
         unsafe {
             let width = (w * scale).ceil() as i32;
             let height = (h * scale).ceil() as i32;
-            if width < 1 || height < 1 {
-                return false;
-            }
-            let mut surface = self.surface.borrow_mut();
-            if surface
-                .as_ref()
-                .is_none_or(|surface| surface.width != width || surface.height != height)
-            {
-                *surface = Surface::new(width, height);
-            }
-            let Some(surface) = surface.as_ref() else {
+            let Some(dc) = self.render_to_surface(width, height, scale, draw) else {
                 return false;
             };
-            let mut graphics = ptr::null_mut();
-            let mut success = false;
-            if GdipGetImageGraphicsContext(surface.image.cast(), &mut graphics) == 0 {
-                GdipGraphicsClear(graphics, 0);
-                GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias8x8);
-                GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
-                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
-                GdipScaleWorldTransform(graphics, scale, scale, MatrixOrderPrepend);
-                let canvas = Canvas {
-                    graphics,
-                    font: self.font,
-                    icons: &self.icons,
-                    fonts: &self.fonts,
-                    image: self
-                        .art
-                        .as_ref()
-                        .map(|a| a.image)
-                        .unwrap_or(ptr::null_mut()),
-                    avatar: self
-                        .avatar
-                        .as_ref()
-                        .map(|a| a.image)
-                        .unwrap_or(ptr::null_mut()),
-                };
-                draw(&canvas);
-                GdipDeleteGraphics(graphics);
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: opacity,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                success = UpdateLayeredWindow(
-                    hwnd,
-                    ptr::null_mut(),
-                    &POINT { x, y },
-                    &SIZE {
-                        cx: width,
-                        cy: height,
-                    },
-                    surface.dc,
-                    &POINT { x: 0, y: 0 },
-                    0,
-                    &blend,
-                    ULW_ALPHA,
-                ) != 0;
-            }
-            success
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: opacity,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                hwnd,
+                ptr::null_mut(),
+                &POINT { x, y },
+                &SIZE {
+                    cx: width,
+                    cy: height,
+                },
+                dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
         }
+    }
+
+    /// Renders a frame to the offscreen DIB surface and blits it onto a standard Win32 window.
+    pub fn paint_window(
+        &self,
+        hwnd: HWND,
+        w: f32,
+        h: f32,
+        scale: f32,
+        draw: impl FnOnce(&Canvas),
+    ) -> bool {
+        unsafe {
+            let mut ps: PAINTSTRUCT = mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if hdc.is_null() {
+                return false;
+            }
+            let width = (w * scale).ceil() as i32;
+            let height = (h * scale).ceil() as i32;
+            let mut ok = false;
+            if let Some(dc) = self.render_to_surface(width, height, scale, draw) {
+                ok = BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY) != 0;
+            }
+            EndPaint(hwnd, &ps);
+            ok
+        }
+    }
+
+    unsafe fn render_to_surface(
+        &self,
+        width: i32,
+        height: i32,
+        scale: f32,
+        draw: impl FnOnce(&Canvas),
+    ) -> Option<HDC> {
+        if width < 1 || height < 1 {
+            return None;
+        }
+        let mut surface = self.surface.borrow_mut();
+        if surface
+            .as_ref()
+            .is_none_or(|surface| surface.width != width || surface.height != height)
+        {
+            *surface = Surface::new(width, height);
+        }
+        let surface = surface.as_ref()?;
+        let mut graphics = ptr::null_mut();
+        if GdipGetImageGraphicsContext(surface.image.cast(), &mut graphics) != 0 {
+            return None;
+        }
+        GdipGraphicsClear(graphics, 0);
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias8x8);
+        GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        GdipScaleWorldTransform(graphics, scale, scale, MatrixOrderPrepend);
+        let canvas = Canvas {
+            graphics,
+            font: self.font,
+            icons: &self.icons,
+            fonts: &self.fonts,
+            image: self
+                .art
+                .as_ref()
+                .map(|a| a.image)
+                .unwrap_or(ptr::null_mut()),
+            avatar: self
+                .avatar
+                .as_ref()
+                .map(|a| a.image)
+                .unwrap_or(ptr::null_mut()),
+            alpha: Cell::new(1.0),
+        };
+        draw(&canvas);
+        GdipDeleteGraphics(graphics);
+        Some(surface.dc)
     }
 }
 
@@ -324,13 +368,67 @@ pub struct Canvas<'a> {
     avatar: *mut GpBitmap,
     icons: &'a RefCell<HashMap<String, *mut GpBitmap>>,
     fonts: &'a RefCell<HashMap<(i32, bool), *mut GpFont>>,
+    alpha: Cell<f32>,
 }
 
 impl Canvas<'_> {
+    fn color(&self, argb: u32) -> u32 {
+        let mul = self.alpha.get();
+        if mul >= 0.999 {
+            return argb;
+        }
+        let a = (((argb >> 24) & 0xff) as f32 * mul)
+            .round()
+            .clamp(0.0, 255.0) as u32;
+        (argb & 0x00ff_ffff) | (a << 24)
+    }
+
+    pub fn with_alpha(&self, alpha: f32, draw: impl FnOnce()) {
+        let prev = self.alpha.get();
+        let next = (prev * alpha).clamp(0.0, 1.0);
+        if next <= 0.004 {
+            return;
+        }
+        self.alpha.set(next);
+        draw();
+        self.alpha.set(prev);
+    }
+
+    pub fn clip_rounded(&self, rect: Rect, radius: f32, draw: impl FnOnce()) {
+        unsafe {
+            let path = round_path(rect, radius);
+            if path.is_null() {
+                draw();
+                return;
+            }
+            let mut state = 0;
+            GdipSaveGraphics(self.graphics, &mut state);
+            GdipSetClipPath(self.graphics, path, CombineModeIntersect);
+            GdipDeletePath(path);
+            draw();
+            GdipRestoreGraphics(self.graphics, state);
+        }
+    }
+
+    pub fn translated(&self, dx: f32, dy: f32, draw: impl FnOnce()) {
+        if dx.abs() < 0.01 && dy.abs() < 0.01 {
+            draw();
+            return;
+        }
+        unsafe {
+            let mut state = 0;
+            GdipSaveGraphics(self.graphics, &mut state);
+            GdipTranslateWorldTransform(self.graphics, dx, dy, MatrixOrderPrepend);
+            draw();
+            GdipRestoreGraphics(self.graphics, state);
+        }
+    }
+
     pub fn headphones(&self, x: f32, y: f32, color: u32) {
+        let tinted = self.color(color);
         unsafe {
             let mut pen = ptr::null_mut();
-            if GdipCreatePen1(color, 1.8, UnitPixel, &mut pen) == 0 {
+            if GdipCreatePen1(tinted, 1.8, UnitPixel, &mut pen) == 0 {
                 GdipDrawArc(self.graphics, pen, x + 1.0, y, 16.0, 16.0, 180.0, 180.0);
                 GdipDeletePen(pen);
             }
@@ -338,20 +436,37 @@ impl Canvas<'_> {
         self.rounded(Rect::new(x, y + 7.0, 4.6, 8.0), 2.0, color, None);
         self.rounded(Rect::new(x + 14.0, y + 7.0, 4.6, 8.0), 2.0, color, None);
     }
+
     pub fn rounded(&self, rect: Rect, radius: f32, fill: u32, stroke: Option<u32>) {
+        self.rounded_stroke(rect, radius, fill, stroke.map(|c| (c, 1.0)));
+    }
+
+    pub fn rounded_stroke(
+        &self,
+        rect: Rect,
+        radius: f32,
+        fill: u32,
+        stroke: Option<(u32, f32)>,
+    ) {
+        let fill = self.color(fill);
+        let stroke = stroke.map(|(c, w)| (self.color(c), w));
         unsafe {
             let path = round_path(rect, radius);
             if path.is_null() {
                 return;
             }
-            let brush = solid(fill);
-            GdipFillPath(self.graphics, brush.cast(), path);
-            GdipDeleteBrush(brush.cast());
-            if let Some(color) = stroke {
-                let mut pen = ptr::null_mut();
-                if GdipCreatePen1(color, 1.0, UnitPixel, &mut pen) == 0 {
-                    GdipDrawPath(self.graphics, pen, path);
-                    GdipDeletePen(pen);
+            if (fill >> 24) > 0 {
+                let brush = solid(fill);
+                GdipFillPath(self.graphics, brush.cast(), path);
+                GdipDeleteBrush(brush.cast());
+            }
+            if let Some((color, width)) = stroke {
+                if (color >> 24) > 0 {
+                    let mut pen = ptr::null_mut();
+                    if GdipCreatePen1(color, width, UnitPixel, &mut pen) == 0 {
+                        GdipDrawPath(self.graphics, pen, path);
+                        GdipDeletePen(pen);
+                    }
                 }
             }
             GdipDeletePath(path);
@@ -359,6 +474,10 @@ impl Canvas<'_> {
     }
 
     pub fn circle(&self, x: f32, y: f32, diameter: f32, fill: u32) {
+        let fill = self.color(fill);
+        if (fill >> 24) == 0 {
+            return;
+        }
         unsafe {
             let brush = solid(fill);
             GdipFillEllipse(self.graphics, brush.cast(), x, y, diameter, diameter);
@@ -367,6 +486,12 @@ impl Canvas<'_> {
     }
 
     pub fn gradient(&self, rect: Rect, radius: f32, colors: [u32; 3], phase: f32, border: u32) {
+        let colors = [
+            self.color(colors[0]),
+            self.color(colors[1]),
+            self.color(colors[2]),
+        ];
+        let border = self.color(border);
         unsafe {
             let path = round_path(rect, radius);
             let angle = 30.0 + 120.0 * (phase * 0.47).sin();
@@ -462,17 +587,20 @@ impl Canvas<'_> {
                     StringAlignmentNear
                 },
             );
-            let brush = solid(color);
-            GdipDrawString(
-                self.graphics,
-                value.as_ptr(),
-                value.len() as i32,
-                font,
-                &rect.gdip(),
-                format,
-                brush.cast(),
-            );
-            GdipDeleteBrush(brush.cast());
+            let color = self.color(color);
+            if (color >> 24) > 0 {
+                let brush = solid(color);
+                GdipDrawString(
+                    self.graphics,
+                    value.as_ptr(),
+                    value.len() as i32,
+                    font,
+                    &rect.gdip(),
+                    format,
+                    brush.cast(),
+                );
+                GdipDeleteBrush(brush.cast());
+            }
             GdipDeleteStringFormat(format);
         }
     }
@@ -495,6 +623,10 @@ impl Canvas<'_> {
     }
 
     pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: u32) {
+        let color = self.color(color);
+        if (color >> 24) == 0 {
+            return;
+        }
         unsafe {
             let mut pen = ptr::null_mut();
             if GdipCreatePen1(color, thickness, UnitPixel, &mut pen) == 0 {
@@ -511,7 +643,7 @@ impl Canvas<'_> {
         self.circle(rect.x, rect.y, d, 0xff090b14);
         unsafe {
             let mut pen = ptr::null_mut();
-            if GdipCreatePen1(0x60d7dfff, 0.8, UnitPixel, &mut pen) == 0 {
+            if GdipCreatePen1(self.color(0x60d7dfff), 0.8, UnitPixel, &mut pen) == 0 {
                 for inset in [2.0, 5.0, 8.0] {
                     GdipDrawEllipse(
                         self.graphics,
@@ -540,8 +672,15 @@ impl Canvas<'_> {
                 d - 2.0 * inset,
                 d - 2.0 * inset,
             );
-            if !self.image.is_null() {
+            if !self.image.is_null() && self.alpha.get() > 0.18 {
                 self.image_at(self.image, art, art.w / 2.0);
+                let fade = ((1.0 - self.alpha.get()) * 255.0).round() as u32;
+                if fade > 6 {
+                    let veil = (0x0009_0b14) | (fade.min(255) << 24);
+                    let brush = solid(veil);
+                    GdipFillEllipse(self.graphics, brush.cast(), art.x, art.y, art.w, art.h);
+                    GdipDeleteBrush(brush.cast());
+                }
             } else {
                 self.circle(art.x, art.y, art.w, tint);
                 self.text("♫", art, d * 0.28, 0xff0a1424, true, true);
@@ -583,7 +722,7 @@ impl Canvas<'_> {
                 .entry(key.to_owned())
                 .or_insert_with(|| icon_bitmap(target, icon_uri))
         };
-        if image.is_null() {
+        if image.is_null() || self.alpha.get() <= 0.18 {
             self.rounded(rect, 10.0, theme.border, None);
             self.text(
                 &name
@@ -602,12 +741,19 @@ impl Canvas<'_> {
             unsafe {
                 GdipDrawImageRect(self.graphics, image.cast(), rect.x, rect.y, rect.w, rect.h);
             }
+            let fade = ((1.0 - self.alpha.get()) * 255.0).round() as u32;
+            if fade > 6 {
+                let veil = (theme.card & 0x00ff_ffff) | (fade.min(255) << 24);
+                let prev = self.alpha.replace(1.0);
+                self.rounded(rect, 8.0, veil, None);
+                self.alpha.set(prev);
+            }
         }
     }
 
     pub fn caller(&self, rect: Rect, fallback: u32, tint: u32) {
         self.circle(rect.x, rect.y, rect.w, fallback);
-        if self.avatar.is_null() {
+        if self.avatar.is_null() || self.alpha.get() <= 0.18 {
             self.text("☎", rect, 23.0, tint, true, true);
         } else {
             self.image_at(self.avatar, rect, rect.w / 2.0);
@@ -625,7 +771,12 @@ impl Canvas<'_> {
             }
             let size = width.min(height) as f32;
             let path = round_path(rect, radius);
-            GdipSetClipPath(self.graphics, path, CombineModeReplace);
+            if path.is_null() {
+                return;
+            }
+            let mut saved = 0;
+            GdipSaveGraphics(self.graphics, &mut saved);
+            GdipSetClipPath(self.graphics, path, CombineModeIntersect);
             GdipDrawImageRectRect(
                 self.graphics,
                 image.cast(),
@@ -642,7 +793,7 @@ impl Canvas<'_> {
                 0,
                 ptr::null_mut(),
             );
-            GdipResetClip(self.graphics);
+            GdipRestoreGraphics(self.graphics, saved);
             GdipDeletePath(path);
         }
     }
