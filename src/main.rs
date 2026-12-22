@@ -13,9 +13,10 @@ mod system;
 
 use config::Settings;
 use drawing::Renderer;
-use layout::{Action, Hit, Page, View};
+use layout::{hit_key, Action, Hit, Page, View};
 use settings_window::wide;
 use std::{
+    collections::HashMap,
     mem, ptr,
     sync::mpsc::{Receiver, Sender},
     time::{Duration, Instant},
@@ -149,7 +150,14 @@ struct App {
     visible: bool,
     dirty: bool,
     interval: u32,
-    animation: Animation,
+    width_spring: Spring,
+    height_spring: Spring,
+    expand_spring: Spring,
+    tab_spring: Spring,
+    page_changed: Instant,
+    page_dir: f32,
+    hover_weights: HashMap<u64, f32>,
+    eq_bars: [f32; 4],
     last_hover: Instant,
     event_until: Instant,
     pointer: (f32, f32),
@@ -162,6 +170,8 @@ struct App {
     monitor: HMONITOR,
     notification_request: Option<IAsyncOperation<UserNotificationListenerAccessStatus>>,
     drag_slider: Option<drawing::Rect>,
+    drag_seek: Option<drawing::Rect>,
+    seek_preview: Option<f32>,
     created: Instant,
     last_frame: Instant,
     phase: f32,
@@ -215,7 +225,14 @@ impl App {
             visible: false,
             dirty: true,
             interval: 200,
-            animation: Animation::new(218.0, 44.0),
+            width_spring: Spring::new(218.0),
+            height_spring: Spring::new(44.0),
+            expand_spring: Spring::new(0.0),
+            tab_spring: Spring::new(0.0),
+            page_changed: now - Duration::from_secs(1),
+            page_dir: 1.0,
+            hover_weights: HashMap::new(),
+            eq_bars: [0.25, 0.55, 0.35, 0.45],
             last_hover: now - Duration::from_secs(10),
             event_until: now,
             pointer: (-1.0, -1.0),
@@ -228,6 +245,8 @@ impl App {
             monitor: ptr::null_mut(),
             notification_request: None,
             drag_slider: None,
+            drag_seek: None,
+            seek_preview: None,
             created: now,
             last_frame: now,
             phase: 0.0,
@@ -255,6 +274,13 @@ impl App {
     }
 
     fn view(&self) -> View<'_> {
+        let elapsed = self.page_changed.elapsed().as_secs_f32();
+        let page_t = if self.settings.animation_ms == 0 {
+            1.0
+        } else {
+            (elapsed / 0.18).clamp(0.0, 1.0)
+        };
+        let ease = 1.0 - (1.0 - page_t).powi(3);
         View {
             settings: &self.settings,
             data: &self.data,
@@ -278,13 +304,25 @@ impl App {
             disc_angle: self.disc_angle,
             gaming: self.game_session.is_some(),
             game: &self.game_metrics,
+            expand_progress: self.expand_spring.value,
+            tab_pos: self.tab_spring.value,
+            page_fade: ease,
+            page_slide: self.page_dir * (1.0 - ease) * 14.0,
+            hover_weights: &self.hover_weights,
+            eq_bars: self.eq_bars,
+            seek_preview: self.seek_preview,
         }
     }
 
     fn set_page(&mut self, page: Page) {
         if self.page != page {
+            let old_tab = tab_index(self.page);
+            let new_tab = tab_index(page);
+            self.page_dir = if new_tab >= old_tab { 1.0 } else { -1.0 };
             self.page = page;
             self.page_index = 0;
+            self.page_changed = Instant::now();
+            self.hover_weights.clear();
             self.dirty = true;
         }
     }
@@ -374,6 +412,15 @@ impl App {
         self.phase = self.created.elapsed().as_secs_f32() * 0.48;
         if self.data.media.playing {
             self.disc_angle = (self.disc_angle + dt * 46.0) % 360.0;
+            for (i, bar) in self.eq_bars.iter_mut().enumerate() {
+                let target =
+                    0.26 + 0.74 * ((self.phase * 6.4 + i as f32 * 1.55).sin() * 0.5 + 0.5);
+                *bar += (target - *bar) * (dt * 14.0).clamp(0.0, 1.0);
+            }
+        } else {
+            for bar in &mut self.eq_bars {
+                *bar += (0.20 - *bar) * (dt * 10.0).clamp(0.0, 1.0);
+            }
         }
         while let Ok(snapshot) = self.updates.try_recv() {
             self.update_snapshot(snapshot);
@@ -437,14 +484,28 @@ impl App {
         unsafe {
             GetCursorPos(&mut cursor);
         }
-        if self.drag_slider.is_some() && unsafe { GetCapture() } != self.hwnd {
+        if (self.drag_slider.is_some() || self.drag_seek.is_some())
+            && unsafe { GetCapture() } != self.hwnd
+        {
             self.drag_slider = None;
+            self.drag_seek = None;
+            self.seek_preview = None;
         }
         let inside = self.visible
             && cursor.x >= self.rect.left
             && cursor.x < self.rect.right
             && cursor.y >= self.rect.top
             && cursor.y < self.rect.bottom;
+        let outside_click = self.visible
+            && !inside
+            && self.drag_slider.is_none()
+            && self.drag_seek.is_none()
+            && unsafe {
+                ((GetAsyncKeyState(VK_LBUTTON as i32) as u16)
+                    | (GetAsyncKeyState(VK_RBUTTON as i32) as u16))
+                    & 0x8000
+                    != 0
+            };
         if self.game_session.is_some()
             && self.visible
             && !inside
@@ -457,6 +518,14 @@ impl App {
             }
         {
             self.close_game();
+        }
+        if outside_click {
+            self.event_until = now;
+            self.last_hover = now - Duration::from_secs(1);
+            self.dirty = true;
+        } else if self.pointer_inside && !inside {
+            // Moving the cursor off the island clears any click-to-expand hold so it collapses back to normal.
+            self.event_until = now;
         }
         if inside {
             self.last_hover = now;
@@ -482,6 +551,27 @@ impl App {
         }
         self.pointer = pointer;
         self.pointer_inside = inside;
+
+        let hovered_key = new_hit.map(|idx| hit_key(self.page, self.hits[idx].rect));
+        if let Some(key) = hovered_key {
+            self.hover_weights.entry(key).or_insert(0.0);
+        }
+        let mut hovering = false;
+        let hover_step = (dt * 16.0).clamp(0.0, 1.0);
+        self.hover_weights.retain(|&key, weight| {
+            let target = if Some(key) == hovered_key { 1.0 } else { 0.0 };
+            let prev = *weight;
+            *weight += (target - *weight) * hover_step;
+            if (*weight - target).abs() < 0.01 {
+                *weight = target;
+            } else {
+                hovering = true;
+            }
+            if (*weight - prev).abs() > 0.002 {
+                self.dirty = true;
+            }
+            *weight > 0.005 || Some(key) == hovered_key
+        });
 
         let gaming = self.game_session.is_some();
         let (monitor, info, dpi_scale, fullscreen) = monitor_info(
@@ -540,8 +630,9 @@ impl App {
         let expanded = gaming
             || (self.view().lyrics_panel() && self.page == Page::Now && self.data.media.playing)
             || self.drag_slider.is_some()
+            || self.drag_seek.is_some()
             || inside
-            || now.duration_since(self.last_hover) < Duration::from_millis(270)
+            || now.duration_since(self.last_hover) < Duration::from_millis(150)
             || now < self.event_until
             || incoming;
         let opacity_target = if expanded || self.view().inline_lyrics() {
@@ -567,19 +658,56 @@ impl App {
         })
         .min(max_width);
         let target_height = (if expanded { self.view().height() } else { 44.0 }).min(max_height);
+
+        self.width_spring.target = target_width;
+        self.height_spring.target = target_height;
+        self.expand_spring.target = if expanded { 1.0 } else { 0.0 };
+        self.tab_spring.target = tab_index(self.page);
+
         let old_width = self.width;
         let old_height = self.height;
-        (self.width, self.height) = self.animation.update(
-            (self.width, self.height),
-            (target_width, target_height),
-            now,
+        let w_moving = self.width_spring.step(
+            dt,
             self.settings.animation_ms,
+            &self.settings.animation_style,
+            0.05,
         );
-        if (old_width - self.width).abs() >= 0.05 || (old_height - self.height).abs() >= 0.05 {
+        let h_moving = self.height_spring.step(
+            dt,
+            self.settings.animation_ms,
+            &self.settings.animation_style,
+            0.05,
+        );
+        let e_moving = self.expand_spring.step(
+            dt,
+            self.settings.animation_ms,
+            &self.settings.animation_style,
+            0.002,
+        );
+        let tab_moving = self.tab_spring.step(
+            dt,
+            (self.settings.animation_ms * 3 / 4).max(120).min(self.settings.animation_ms),
+            "Smooth",
+            0.002,
+        );
+        self.width = self.width_spring.value.clamp(160.0, max_width);
+        self.height = self.height_spring.value.clamp(38.0, max_height);
+        if (old_width - self.width).abs() >= 0.05
+            || (old_height - self.height).abs() >= 0.05
+            || e_moving
+            || tab_moving
+        {
             self.dirty = true;
         }
-        let moving = self.width != target_width || self.height != target_height;
-        let panel = self.height >= 95.0 && self.width >= if gaming { 425.0 } else { 338.0 };
+        let page_fading = self.settings.animation_ms > 0
+            && self.page_changed.elapsed() < Duration::from_millis(200);
+        if page_fading {
+            self.dirty = true;
+        }
+        let moving = w_moving || h_moving || e_moving || tab_moving || page_fading;
+        let interactive = self.expand_spring.value >= 0.72
+            && self.height >= 95.0
+            && self.width >= if gaming { 425.0 } else { 320.0 };
         let pixel_w = (self.width * scale).ceil() as i32;
         let pixel_h = (self.height * scale).ceil() as i32;
         let Some((x, y)) = placement(
@@ -606,15 +734,15 @@ impl App {
         {
             self.dirty = true;
         }
+        let lyric_scrolling =
+            self.lyrics_visible && (self.lyric_scroll - self.lyric_index as f32).abs() > 0.005;
         let animated = self.settings.live_gradient
             && config::Theme::from_settings(&self.settings)
                 .gradient
                 .is_some()
-            || self.data.media.playing && (panel && self.page == Page::Now || !expanded)
-            || self.lyrics_visible
-                && panel
-                && (self.data.media.playing
-                    || (self.lyric_scroll - self.lyric_index as f32).abs() > 0.01);
+            || self.data.media.playing
+                && (interactive && self.page == Page::Now || !expanded || self.view().inline_lyrics())
+            || (self.lyrics_visible && interactive && (self.data.media.playing || lyric_scrolling));
         if self.dirty || !self.visible || animated {
             let call_image = self
                 .data
@@ -634,7 +762,7 @@ impl App {
                 scale,
                 self.opacity.round() as u8,
                 |canvas| {
-                    hits = view.draw(canvas, self.width, self.height, panel);
+                    hits = view.draw(canvas, self.width, self.height, interactive);
                 },
             );
             if drawn {
@@ -663,14 +791,14 @@ impl App {
                 }
             }
         }
-        self.set_interval(if moving || fading {
+        self.set_interval(if moving || fading || hovering || lyric_scrolling {
             16
         } else if gaming {
             30
         } else if animated && expanded {
             33
         } else if animated {
-            67
+            33
         } else if expanded {
             70
         } else {
@@ -822,6 +950,12 @@ impl App {
             unsafe {
                 ReleaseCapture();
             }
+        } else if let Some(seek) = self.drag_seek.take() {
+            self.seek_preview = None;
+            self.action(Action::Seek(seek), x);
+            unsafe {
+                ReleaseCapture();
+            }
         } else if let Some(action) = self
             .hits
             .iter()
@@ -841,22 +975,43 @@ impl App {
     fn begin_drag(&mut self, lp: LPARAM) {
         let (x, y) = point_from_lparam(lp);
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        if let Some(slider) = self.hits.iter().find_map(|hit| match &hit.action {
-            Action::Volume(slider) if hit.rect.contains(x, y) => Some(*slider),
-            _ => None,
-        }) {
-            self.drag_slider = Some(slider);
-            unsafe {
-                SetCapture(self.hwnd);
+        for hit in &self.hits {
+            if !hit.rect.contains(x, y) {
+                continue;
             }
-            self.action(Action::Volume(slider), x);
+            match &hit.action {
+                Action::Volume(slider) => {
+                    let slider = *slider;
+                    self.drag_slider = Some(slider);
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                    self.action(Action::Volume(slider), x);
+                    break;
+                }
+                Action::Seek(seek) => {
+                    let seek = *seek;
+                    self.drag_seek = Some(seek);
+                    self.seek_preview = Some(((x - seek.x) / seek.w).clamp(0.0, 1.0));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                    self.dirty = true;
+                    break;
+                }
+                _ => {}
+            }
         }
     }
 
     fn drag(&mut self, lp: LPARAM) {
+        let (x, _) = point_from_lparam(lp);
+        let x = x as f32 / self.scale;
         if let Some(slider) = self.drag_slider {
-            let (x, _) = point_from_lparam(lp);
-            self.action(Action::Volume(slider), x as f32 / self.scale);
+            self.action(Action::Volume(slider), x);
+        } else if let Some(seek) = self.drag_seek {
+            self.seek_preview = Some(((x - seek.x) / seek.w).clamp(0.0, 1.0));
+            self.dirty = true;
         }
     }
 
@@ -1069,43 +1224,58 @@ impl App {
     }
 }
 
-struct Animation {
-    from: (f32, f32),
-    target: (f32, f32),
-    started: Instant,
+fn tab_index(page: Page) -> f32 {
+    match page {
+        Page::Now | Page::Outputs => 0.0,
+        Page::Inbox => 1.0,
+        Page::Tools | Page::Bluetooth | Page::Downloads => 2.0,
+        Page::Apps | Page::Calls => 3.0,
+    }
 }
 
-impl Animation {
-    fn new(width: f32, height: f32) -> Self {
+struct Spring {
+    value: f32,
+    velocity: f32,
+    target: f32,
+}
+
+impl Spring {
+    fn new(initial: f32) -> Self {
         Self {
-            from: (width, height),
-            target: (width, height),
-            started: Instant::now(),
+            value: initial,
+            velocity: 0.0,
+            target: initial,
         }
     }
 
-    fn update(
-        &mut self,
-        current: (f32, f32),
-        target: (f32, f32),
-        now: Instant,
-        duration: u64,
-    ) -> (f32, f32) {
-        if target != self.target {
-            self.from = current;
-            self.target = target;
-            self.started = now;
+    fn step(&mut self, dt: f32, duration_ms: u64, style: &str, tolerance: f32) -> bool {
+        if duration_ms == 0 {
+            let changed = (self.value - self.target).abs() > f32::EPSILON;
+            self.value = self.target;
+            self.velocity = 0.0;
+            return changed;
         }
-        if duration == 0 {
-            return self.target;
+        let duration_s = (duration_ms as f32 / 1000.0).max(0.05);
+        let (omega, zeta) = match style {
+            "Smooth" => (5.8 / duration_s, 1.0),
+            "Crisp" => (7.4 / duration_s, 1.04),
+            _ => (5.6 / duration_s, 0.80),
+        };
+        let total_dt = dt.clamp(0.0, 0.05);
+        let steps = ((total_dt / 0.004).ceil() as u32).max(1);
+        let h = total_dt / steps as f32;
+        for _ in 0..steps {
+            let accel =
+                omega * omega * (self.target - self.value) - 2.0 * zeta * omega * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
         }
-        let progress = (now.duration_since(self.started).as_secs_f32() * 1000.0 / duration as f32)
-            .clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - progress).powi(4);
-        (
-            self.from.0 + (self.target.0 - self.from.0) * ease,
-            self.from.1 + (self.target.1 - self.from.1) * ease,
-        )
+        if (self.target - self.value).abs() < tolerance && self.velocity.abs() < tolerance * 8.0 {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        true
     }
 }
 
@@ -1359,21 +1529,23 @@ mod tests {
     }
 
     #[test]
-    fn expansion_starts_from_the_current_size() {
-        let now = Instant::now();
-        let mut animation = Animation::new(218.0, 38.0);
-        let target = (390.0, 310.0);
-        assert_eq!(
-            animation.update((218.0, 38.0), target, now, 240),
-            (218.0, 38.0)
-        );
-        let midpoint =
-            animation.update((218.0, 38.0), target, now + Duration::from_millis(120), 240);
-        assert!(midpoint.0 > 218.0 && midpoint.0 < 390.0);
-        assert_eq!(
-            animation.update(midpoint, target, now + Duration::from_millis(240), 240),
-            target
-        );
+    fn spring_animation_is_continuous_and_converges() {
+        let mut spring = Spring::new(218.0);
+        spring.target = 390.0;
+        assert!(spring.step(0.016, 240, "Smooth", 0.05));
+        assert!(spring.value > 218.0 && spring.value < 390.0);
+        let prev_vel = spring.velocity;
+        spring.target = 320.0;
+        spring.step(0.004, 240, "Smooth", 0.05);
+        // Velocity remains continuous instead of resetting to 0 when target changes mid-flight.
+        assert!(spring.velocity > 0.0 && spring.velocity < prev_vel);
+        for _ in 0..120 {
+            spring.step(0.016, 240, "Smooth", 0.05);
+        }
+        assert_eq!(spring.value, 320.0);
+        spring.target = 250.0;
+        spring.step(0.016, 0, "Spring", 0.05);
+        assert_eq!(spring.value, 250.0);
     }
 }
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
@@ -10,6 +10,7 @@ pub struct Settings {
     pub width: i32,
     pub offset: i32,
     pub animation_ms: u64,
+    pub animation_style: String,
     pub ui_scale: u32,
     pub live_gradient: bool,
     pub lyrics_enabled: bool,
@@ -35,7 +36,7 @@ pub struct Settings {
     pub timer_minutes: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortcut {
     pub name: String,
     pub target: String,
@@ -50,6 +51,7 @@ impl Default for Settings {
             width: 390,
             offset: 10,
             animation_ms: 310,
+            animation_style: "Spring".into(),
             ui_scale: 112,
             live_gradient: true,
             lyrics_enabled: true,
@@ -123,6 +125,9 @@ impl Settings {
         self.width = self.width.clamp(340, 560);
         self.offset = self.offset.clamp(0, 100);
         self.animation_ms = self.animation_ms.clamp(0, 1000);
+        if !["Spring", "Smooth", "Crisp"].contains(&self.animation_style.as_str()) {
+            self.animation_style = "Spring".into();
+        }
         self.ui_scale = self.ui_scale.clamp(85, 135);
         self.idle_opacity = self.idle_opacity.clamp(40, 100);
         if !["Bar", "Panel", "Rectangle"].contains(&self.lyrics_layout.as_str()) {
@@ -160,6 +165,9 @@ mod tests {
         settings.lyrics_layout = "Panel".into();
         settings.sanitize();
         assert_eq!(settings.lyrics_layout, "Panel");
+        settings.animation_style = "Unknown".into();
+        settings.sanitize();
+        assert_eq!(settings.animation_style, "Spring");
     }
 }
 
