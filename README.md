@@ -10,7 +10,7 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 ![Version](https://img.shields.io/badge/version-0.4.0-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
-[**Download Island.exe**](Island.exe) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
+[**Download Island.exe**](Island.exe) · [Screenshots](#%EF%B8%8F-screenshots) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
 
 </div>
 
@@ -29,11 +29,55 @@ Dynamo is a single portable `Island.exe`. It has no installer, no runtime, and n
 > [!TIP]
 > Run `Island.exe --settings` to open preferences directly. Turn on **Start with Windows** to launch Dynamo at sign-in.
 
+## 🖼️ Screenshots
+
+Rendered by Dynamo's own drawing code with sample data.
+
+### Themes
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/theme-oled.png" alt="OLED" width="260"><br><b>OLED</b></td>
+    <td align="center"><img src="assets/screenshots/theme-shorekeeper.png" alt="Shorekeeper" width="260"><br><b>Shorekeeper</b></td>
+    <td align="center"><img src="assets/screenshots/theme-red-rose.png" alt="Red Rose" width="260"><br><b>Red Rose</b></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/theme-genshin.png" alt="Genshin" width="260"><br><b>Genshin</b></td>
+    <td align="center"><img src="assets/screenshots/theme-one-piece.png" alt="One Piece" width="260"><br><b>One Piece</b></td>
+  </tr>
+</table>
+
+### The pill
+
+<p align="center">
+  <img src="assets/screenshots/feature-pill.png" alt="Collapsed pill" width="335"><br><b>Collapsed</b>
+</p>
+<p align="center">
+  <img src="assets/screenshots/feature-inline-lyrics.png" alt="Inline lyrics" width="635"><br><b>Inline lyrics</b>
+</p>
+
+### Features
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/feature-inbox.png" alt="Notifications" width="260"><br><b>Notifications</b></td>
+    <td align="center"><img src="assets/screenshots/feature-tools.png" alt="Tools" width="260"><br><b>Tools</b></td>
+    <td align="center"><img src="assets/screenshots/feature-apps.png" alt="Shortcuts" width="260"><br><b>Shortcuts</b></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/screenshots/feature-lyrics-panel.png" alt="Lyrics side panel" width="730"><br><b>Lyrics side panel</b>
+</p>
+<p align="center">
+  <img src="assets/screenshots/feature-gaming.png" alt="Gaming overlay" width="580"><br><b>Gaming overlay</b>
+</p>
+
 ## ✨ Features
 
 | | |
 | --- | --- |
-| 🎵 **Media** | Album art player with blurred backdrop, progress and seeking, master volume, mute, audio output switching |
+| 🎵 **Media** | Album art player with a backdrop in the cover's colours, progress and seeking, master volume, mute, audio output switching |
 | 🎤 **Synced lyrics** | Inline in the pill, or as a side panel or stacked layout, with adjustable timing |
 | 🔔 **Notifications** | Live toasts plus recent history, Clear all, per-app exclusions, and app icons |
 | 🔋 **Battery** | Laptop, headset, and Bluetooth accessory charge, with a device you can pin |
