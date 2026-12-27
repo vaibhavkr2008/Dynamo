@@ -267,6 +267,7 @@ impl View<'_> {
         let t = Theme::from_settings(self.settings);
         c.set_ornate(t.ornate);
         let progress = self.expand_progress.clamp(0.0, 1.0);
+        c.set_moving((0.001..0.995).contains(&progress) || self.page_fade < 0.999);
         let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
             21.0
         } else {
@@ -291,11 +292,13 @@ impl View<'_> {
         } else {
             c.rounded(r, radius, t.background, Some(t.border));
         }
-        if t.pirate && progress > 0.5 {
+        if t.pirate && progress > 0.4 {
+            c.with_alpha(smoothstep(0.4, 0.9, progress), || {
             c.rounded_stroke(Rect::new(3.5, 3.5, w - 7.0, h - 7.0), radius - 2.0, 0, Some((0xff3a2616, 6.0)));
             c.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), radius, 0, Some(0xff9a7a42));
             c.rounded(Rect::new(7.0, 7.0, w - 14.0, h - 14.0), radius - 5.0, 0, Some(0xff8a6a38));
             brackets(c, Rect::new(2.0, 2.0, w - 4.0, h - 4.0), t.accent);
+            });
         }
         let mut hits = Vec::new();
         let clip_rect = Rect::new(1.5, 1.5, (w - 3.0).max(1.0), (h - 3.0).max(1.0));
@@ -311,7 +314,8 @@ impl View<'_> {
                 let target_w = self.expanded_width();
                 let dx = (w - target_w) / 2.0;
                 c.with_alpha(panel_alpha, || {
-                    c.translated(dx, 0.0, || {
+                    let grow = 0.92 + 0.08 * panel_alpha;
+                    c.scaled(grow, w / 2.0, 0.0, || c.translated(dx, 0.0, || {
                         if self.gaming {
                             self.game_panel(c, t, target_w, self.height(), &mut hits);
                             return;
@@ -363,7 +367,7 @@ impl View<'_> {
                                 true,
                             );
                         }
-                    });
+                    }));
                 });
                 if !interactive {
                     hits.clear();

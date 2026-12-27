@@ -140,18 +140,16 @@ struct Artwork {
     image: *mut GpBitmap,
     /// Square-cropped copy used for the player cover.
     cover: *mut GpBitmap,
-    /// A few pixels of the cover, stretched into a soft backdrop.
-    blur: *mut GpBitmap,
+    /// Three colours taken from the cover, washed behind the player.
+    wash: Option<[u32; 3]>,
     stream: *mut std::ffi::c_void,
 }
 
 impl Drop for Artwork {
     fn drop(&mut self) {
         unsafe {
-            for image in [self.cover, self.blur] {
-                if !image.is_null() {
-                    GdipDisposeImage(image.cast());
-                }
+            if !self.cover.is_null() {
+                GdipDisposeImage(self.cover.cast());
             }
             if !self.image.is_null() {
                 GdipDisposeImage(self.image.cast());
@@ -180,12 +178,12 @@ impl Artwork {
                 bytes,
                 image: ptr::null_mut(),
                 cover: ptr::null_mut(),
-                blur: ptr::null_mut(),
+                wash: None,
                 stream,
             };
             if GdipCreateBitmapFromStream(stream, &mut artwork.image) == 0 {
                 artwork.cover = square_copy(artwork.image, 256);
-                artwork.blur = square_copy(artwork.cover, 6);
+                artwork.wash = wash_colors(artwork.cover);
                 Some(artwork)
             } else {
                 None
@@ -262,15 +260,12 @@ impl Renderer {
         hwnd: HWND,
         x: i32,
         y: i32,
-        w: f32,
-        h: f32,
+        (width, height): (i32, i32),
         scale: f32,
         opacity: u8,
         draw: impl FnOnce(&Canvas),
     ) -> bool {
         unsafe {
-            let width = (w * scale).ceil() as i32;
-            let height = (h * scale).ceil() as i32;
             let Some(dc) = self.render_to_surface(width, height, scale, draw) else {
                 return false;
             };
@@ -336,9 +331,15 @@ impl Renderer {
         let mut surface = self.surface.borrow_mut();
         if surface
             .as_ref()
-            .is_none_or(|surface| surface.width != width || surface.height != height)
+            .is_none_or(|surface| {
+                surface.width < width
+                    || surface.height < height
+                    || surface.width > width * 2 + 256
+                    || surface.height > height * 2 + 256
+            })
         {
-            *surface = Surface::new(width, height);
+            // Rounded up so a resize animation does not allocate a bitmap every frame.
+            *surface = Surface::new((width + 127) & !127, (height + 127) & !127);
         }
         let surface = surface.as_ref()?;
         let mut graphics = ptr::null_mut();
@@ -346,6 +347,8 @@ impl Renderer {
             return None;
         }
         GdipGraphicsClear(graphics, 0);
+        // The surface may be larger than this frame.
+        GdipSetClipRect(graphics, 0.0, 0.0, width as f32, height as f32, CombineModeReplace);
         GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias8x8);
         GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
         GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
@@ -362,11 +365,7 @@ impl Renderer {
                 .as_ref()
                 .map(|a| a.cover)
                 .unwrap_or(ptr::null_mut()),
-            blur: self
-                .art
-                .as_ref()
-                .map(|a| a.blur)
-                .unwrap_or(ptr::null_mut()),
+            wash: self.art.as_ref().and_then(|a| a.wash),
             icons: &self.icons,
             fonts: &self.fonts,
             image: self
@@ -420,7 +419,7 @@ pub struct Canvas<'a> {
     /// Set while drawing an ornate theme so text uses the serif face.
     ornate: Cell<bool>,
     cover: *mut GpBitmap,
-    blur: *mut GpBitmap,
+    wash: Option<[u32; 3]>,
     image: *mut GpBitmap,
     avatar: *mut GpBitmap,
     icons: &'a RefCell<HashMap<String, *mut GpBitmap>>,
@@ -478,6 +477,35 @@ impl Canvas<'_> {
             GdipTranslateWorldTransform(self.graphics, dx, dy, MatrixOrderPrepend);
             draw();
             GdipRestoreGraphics(self.graphics, state);
+        }
+    }
+
+    /// Draws scaled by `factor` around (`x`, `y`).
+    pub fn scaled(&self, factor: f32, x: f32, y: f32, draw: impl FnOnce()) {
+        if (factor - 1.0).abs() < 0.001 {
+            draw();
+            return;
+        }
+        unsafe {
+            let mut state = 0;
+            GdipSaveGraphics(self.graphics, &mut state);
+            GdipTranslateWorldTransform(self.graphics, x, y, MatrixOrderPrepend);
+            GdipScaleWorldTransform(self.graphics, factor, factor, MatrixOrderPrepend);
+            GdipTranslateWorldTransform(self.graphics, -x, -y, MatrixOrderPrepend);
+            draw();
+            GdipRestoreGraphics(self.graphics, state);
+        }
+    }
+
+    /// Grid-fitted text snaps to whole pixels, which makes moving text shiver.
+    pub fn set_moving(&self, moving: bool) {
+        let hint = if moving {
+            TextRenderingHintAntiAlias
+        } else {
+            TextRenderingHintAntiAliasGridFit
+        };
+        unsafe {
+            GdipSetTextRenderingHint(self.graphics, hint);
         }
     }
 
@@ -829,12 +857,21 @@ impl Canvas<'_> {
     }
 
     /// Soft wash of the cover's colours behind the player, dimmed by `veil`.
+    ///
+    /// A gradient rather than a stretched picture: the picture took most of each frame,
+    /// which made every animation stutter.
     pub fn backdrop(&self, rect: Rect, radius: f32, veil: u32) {
-        if self.blur.is_null() {
+        let Some(colors) = self.wash else {
             return;
-        }
-        self.textured(self.blur, rect, radius);
-        self.rounded(rect, radius, veil, None);
+        };
+        let amount = veil >> 24;
+        let dim = |color: u32| {
+            let channel = |shift: u32| {
+                ((color >> shift & 255) * (255 - amount) + (veil >> shift & 255) * amount) / 255
+            };
+            0xff00_0000 | channel(16) << 16 | channel(8) << 8 | channel(0)
+        };
+        self.gradient(rect, radius, colors.map(dim), 0.0, 0);
     }
 
     /// Fills a rounded rectangle with a stretched image, keeping edges antialiased and
@@ -1335,6 +1372,20 @@ unsafe fn family(name: &str) -> *mut GpFontFamily {
         return ptr::null_mut();
     }
     family
+}
+
+/// Average colours from the left, middle and right of `cover`.
+unsafe fn wash_colors(cover: *mut GpBitmap) -> Option<[u32; 3]> {
+    let tiny = square_copy(cover, 6);
+    if tiny.is_null() {
+        return None;
+    }
+    let mut colors = [0u32; 3];
+    for (color, (x, y)) in colors.iter_mut().zip([(1, 1), (3, 3), (4, 4)]) {
+        GdipBitmapGetPixel(tiny, x, y, color);
+    }
+    GdipDisposeImage(tiny.cast());
+    Some(colors)
 }
 
 /// Centre-cropped square resample of `source`.

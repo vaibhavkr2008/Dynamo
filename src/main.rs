@@ -177,6 +177,17 @@ unsafe fn run_message_loop(app: *mut App) {
             }
         }
         if fast && (*app).fast {
+            // Wait for the compositor so each frame lands on its own refresh; a timer drifts
+            // against vsync and shows up as judder. It returns at once when it cannot wait,
+            // in which case the timer below paces the frames.
+            let waiting = Instant::now();
+            if DwmFlush() >= 0
+                && (waiting.elapsed() >= Duration::from_millis(1)
+                    || (*app).last_frame.elapsed() >= (*app).frame_period / 2)
+            {
+                next_frame = Instant::now();
+                continue;
+            }
             let due = next_frame.saturating_duration_since(Instant::now());
             // Negative due time is relative, in 100 ns units.
             let due_100ns = -((due.as_nanos() / 100).max(1) as i64);
@@ -415,7 +426,8 @@ impl App {
             game: &self.game_metrics,
             expand_progress: self.expand_spring.value,
             tab_pos: self.tab_spring.value,
-            page_fade: ease,
+            // Starting part-way in avoids a blank blink between tabs.
+            page_fade: 0.3 + 0.7 * ease,
             page_slide: self.page_dir * (1.0 - ease) * 14.0,
             hover_weights: &self.hover_weights,
             eq_bars: self.eq_bars,
@@ -519,6 +531,13 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
+        // Coming out of idle the gap since the last tick can be long; starting a spring with
+        // it would make the island jump on its first frame.
+        let motion_dt = if self.fast {
+            dt
+        } else {
+            dt.min(self.frame_period.as_secs_f32())
+        };
         self.phase = self.created.elapsed().as_secs_f32() * 0.48;
         if self.data.media.playing {
             self.disc_angle = (self.disc_angle + dt * 46.0) % 360.0;
@@ -680,7 +699,7 @@ impl App {
             self.hover_weights.entry(key).or_insert(0.0);
         }
         let mut hovering = false;
-        let hover_step = (dt * 16.0).clamp(0.0, 1.0);
+        let hover_step = (motion_dt * 16.0).clamp(0.0, 1.0);
         self.hover_weights.retain(|&key, weight| {
             let target = if Some(key) == hovered_key { 1.0 } else { 0.0 };
             let prev = *weight;
@@ -793,7 +812,7 @@ impl App {
             self.settings.idle_opacity as f32 * 2.55
         };
         let previous_opacity = self.opacity;
-        self.opacity += (opacity_target - self.opacity) * (dt * 12.0).clamp(0.0, 1.0);
+        self.opacity += (opacity_target - self.opacity) * (motion_dt * 12.0).clamp(0.0, 1.0);
         if (self.opacity - opacity_target).abs() < 0.5 {
             self.opacity = opacity_target;
         }
@@ -828,28 +847,34 @@ impl App {
         self.expand_spring.target = if expanded { 1.0 } else { 0.0 };
         self.tab_spring.target = tab_index(self.page);
 
+        // Opening may bounce a little; closing settles without one.
+        let size_style = if expanded || self.settings.animation_style != "Spring" {
+            self.settings.animation_style.as_str()
+        } else {
+            "Smooth"
+        };
         let old_width = self.width;
         let old_height = self.height;
         let w_moving = self.width_spring.step(
-            dt,
+            motion_dt,
             self.settings.animation_ms,
-            &self.settings.animation_style,
+            size_style,
             0.05,
         );
         let h_moving = self.height_spring.step(
-            dt,
+            motion_dt,
             self.settings.animation_ms,
-            &self.settings.animation_style,
+            size_style,
             0.05,
         );
         let e_moving = self.expand_spring.step(
-            dt,
+            motion_dt,
             self.settings.animation_ms,
-            &self.settings.animation_style,
+            size_style,
             0.002,
         );
         let tab_moving = self.tab_spring.step(
-            dt,
+            motion_dt,
             (self.settings.animation_ms * 3 / 4)
                 .max(120)
                 .min(self.settings.animation_ms),
@@ -874,7 +899,9 @@ impl App {
         let interactive = self.expand_spring.value >= 0.72
             && self.height >= 95.0
             && self.width >= if gaming { 425.0 } else { 320.0 };
-        let pixel_w = (self.width * scale).ceil() as i32;
+        // Match the parity of the work area so the window's centre never steps by a pixel.
+        let mut pixel_w = (self.width * scale).ceil() as i32;
+        pixel_w += (info.rcWork.right - info.rcWork.left - pixel_w) & 1;
         let pixel_h = (self.height * scale).ceil() as i32;
         let Some((x, y)) = placement(
             info.rcWork,
@@ -929,12 +956,14 @@ impl App {
                 self.hwnd,
                 x,
                 y,
-                self.width,
-                self.height,
+                (pixel_w, pixel_h),
                 scale,
                 self.opacity.round() as u8,
                 |canvas| {
-                    hits = view.draw(canvas, self.width, self.height, interactive);
+                    let inset = (pixel_w as f32 / scale - self.width) / 2.0;
+                    canvas.translated(inset, 0.0, || {
+                        hits = view.draw(canvas, self.width, self.height, interactive);
+                    });
                 },
             );
             if drawn {
@@ -1878,10 +1907,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             let app = &mut *state;
             match msg {
-                WM_TIMER => app.tick(),
-                WM_LBUTTONUP => app.click(lp),
+                // While animating the run loop paces frames; the timer only steps in if it
+                // stalls, such as inside a modal loop.
+                WM_TIMER => {
+                    if !app.fast || app.last_frame.elapsed() >= Duration::from_millis(40) {
+                        app.tick();
+                    }
+                }
+                WM_LBUTTONUP => {
+                    app.click(lp);
+                    if !app.fast && !app.picker_open {
+                        app.tick();
+                    }
+                }
                 WM_LBUTTONDOWN => app.begin_drag(lp),
-                WM_MOUSEMOVE => app.drag(lp),
+                WM_MOUSEMOVE => {
+                    app.drag(lp);
+                    if !app.fast && !app.picker_open {
+                        app.tick();
+                    }
+                }
                 WM_RBUTTONUP => app.menu(),
                 WM_HOTKEY => {
                     if wp as i32 == GAME_HOTKEY || wp as i32 == GAME_HOTKEY_ROW {
