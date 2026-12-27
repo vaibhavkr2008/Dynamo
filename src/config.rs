@@ -209,7 +209,7 @@ impl Theme {
                 0xff1b2334, 0xff2b364b, 0xff867a5c, 0xffefe6cf, 0xffc0b69d, 0xffd9c08c,
             ),
             "WuWa" => (
-                0xff0b1220, 0xff1a2438, 0xff4a6a8a, 0xffeef4ff, 0xffa5b4cc, 0xff6fe3f2,
+                0xff0a111c, 0xff14223a, 0xff3f6678, 0xffeef4ff, 0xffa5b4cc, 0xff6fe3f2,
             ),
             "One Piece" => (
                 0xff15202e, 0xff22344a, 0xffb08d4f, 0xfff3e6c4, 0xffbcb199, 0xffe3bf6e,
@@ -239,7 +239,7 @@ impl Theme {
             "Shorekeeper" => Some([0xff071227, 0xff175d83, 0xff37366f]),
             "Red Rose" => Some([0xff200710, 0xff8a2648, 0xff44213f]),
             "Genshin" => Some([0xff151c2d, 0xff2c3852, 0xff192031]),
-            "WuWa" => Some([0xff0a1120, 0xff16283f, 0xff161432]),
+            "WuWa" => Some([0xff091019, 0xff0e1b2b, 0xff0c101f]),
             "One Piece" => Some([0xff121b28, 0xff1f2f42, 0xff141d29]),
             "Custom" => Some([background, mix(background, accent, 22), background]),
             _ => None,

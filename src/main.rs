@@ -780,7 +780,7 @@ impl App {
                 && cursor.y >= info.rcMonitor.top
                 && cursor.y < bottom
         };
-        if expanded || at_top_edge || !self.data.calls.is_empty() {
+        if expanded || at_top_edge || self.data.calls.iter().any(|call| call.incoming) {
             self.last_active = now;
         }
         let hidden =

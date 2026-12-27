@@ -748,6 +748,31 @@ impl Canvas<'_> {
         }
     }
 
+    /// Smooth closed shape through `points`, filled and outlined.
+    pub fn blob(&self, points: &[(f32, f32)], fill: u32, stroke: u32, width: f32) {
+        let fill = self.color(fill);
+        let stroke = self.color(stroke);
+        let points: Vec<PointF> = points.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
+        unsafe {
+            let mut path = ptr::null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) != 0 {
+                return;
+            }
+            GdipAddPathClosedCurve2(path, points.as_ptr(), points.len() as i32, 0.5);
+            if (fill >> 24) > 0 {
+                let brush = solid(fill);
+                GdipFillPath(self.graphics, brush.cast(), path);
+                GdipDeleteBrush(brush.cast());
+            }
+            let mut pen = ptr::null_mut();
+            if (stroke >> 24) > 0 && GdipCreatePen1(stroke, width, UnitPixel, &mut pen) == 0 {
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+    }
+
     /// Previous / next track glyph centred on (`x`, `y`).
     pub fn skip(&self, x: f32, y: f32, forward: bool, color: u32) {
         let side = if forward { 1.0 } else { -1.0 };
