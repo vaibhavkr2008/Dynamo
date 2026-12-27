@@ -630,7 +630,6 @@ impl View<'_> {
             c.circle(gear.x - 3.0, gear.y - 3.0, 33.0, with_alpha(t.accent, 22));
             c.ring(gx, gy, 16.0, 16.0, 0.0, 0.8, with_alpha(t.accent, 90));
             c.ring(gx, gy, 13.0, 13.0, 0.0, 1.0, with_alpha(t.accent, 190));
-            sparkle(c, gx + 12.0, gy - 11.0, 2.5, t.accent);
         }
         if t.pirate {
             compass(c, gear.x + 13.5, gear.y + 13.5, 16.0, t.accent);
@@ -675,13 +674,11 @@ impl View<'_> {
         } else if t.wave {
             glow(c, indicator, 10.0, t.accent);
             c.rounded(indicator, 10.0, 0xff174356, Some(t.accent));
-            // Swirls on the left, a butterfly breaking out on the right.
+            // A single swirl on the left.
             let (l, bottom) = (indicator.x, indicator.y + indicator.h);
             let trail = with_alpha(t.accent, 120);
             c.arc(l - 2.0, bottom - 15.0, 16.0, 25.0, 70.0, 0.9, trail);
             c.arc(l + 3.0, bottom - 11.0, 8.0, 0.0, 110.0, 0.8, trail);
-            sparkle(c, l + 9.0, indicator.y + 8.0, 2.6, t.text);
-            butterfly(c, l + indicator.w - 13.0, indicator.y + 13.0, 11.0, t.accent);
         } else {
             c.rounded(
                 indicator,
@@ -1377,15 +1374,9 @@ impl View<'_> {
                 let d = 190.0 - i as f32 * 18.0;
                 c.circle(w - 110.0 - d / 2.0, y + 20.0 - d / 2.0, d, 0x075a7ce0);
             }
-            constellation(c, w - 168.0, y + 4.0, t.accent);
-            constellation(c, w - 104.0, y + 22.0, VIOLET);
-            for i in 0..34 {
-                let x = 22.0 + ((i * 89) % 367) as f32 * (w - 44.0) / 367.0;
-                let sy = y + 8.0 + ((i * 53) % 71) as f32;
-                c.circle(x, sy, if i % 5 == 0 { 1.8 } else { 1.0 }, with_alpha(t.text, 70));
-            }
+            // Kept faint and in the empty corner so it never competes with the title.
+            c.with_alpha(0.14, || constellation(c, w - 88.0, y + 4.0, t.accent));
         });
-        filigree(c, card, with_alpha(t.accent, 130));
 
         let track = &self.data.media;
         let available = !track.title.is_empty();
@@ -1397,19 +1388,9 @@ impl View<'_> {
         c.cover(Rect::new(cx - 36.0, cy - 36.0, 72.0, 72.0), 36.0, 0xff23395a, t.muted);
         c.ring(cx, cy, 38.0, 38.0, 0.0, 1.8, t.accent);
         c.ring(cx, cy, 43.0, 43.0, 0.0, 0.7, with_alpha(t.accent, 100));
-        c.ring(cx, cy, 51.0, 22.0, -30.0, 1.2, with_alpha(t.accent, 200));
-        c.ring(cx, cy, 50.0, 27.0, 32.0, 0.7, with_alpha(VIOLET, 170));
-        butterfly(c, 28.0, y + 21.0, 10.0, t.accent);
-        butterfly(c, 111.0, y + 92.0, 8.0, VIOLET);
-        for (dx, dy, size) in [(33.0, -36.0, 5.0), (-40.0, 30.0, 3.5), (48.0, 4.0, 3.0), (-26.0, 44.0, 2.5)] {
-            sparkle(c, cx + dx, cy + dy, size, t.text);
-        }
-        butterfly(c, w - 43.0, y + 33.0, 20.0, t.accent);
-        sparkle(c, w - 20.0, y + 54.0, 3.0, t.text);
-
         c.text(
             if available { &track.title } else { "No media playing" },
-            Rect::new(128.0, y + 12.0, w - 196.0, 30.0),
+            Rect::new(128.0, y + 12.0, w - 150.0, 30.0),
             19.0,
             t.text,
             true,
@@ -1422,7 +1403,7 @@ impl View<'_> {
         }
         c.text(
             if available { &track.artist } else { "Open a music app" },
-            Rect::new(x - 2.0, y + 41.0, w - 68.0 - x, 21.0),
+            Rect::new(x - 2.0, y + 41.0, w - 20.0 - x, 21.0),
             13.0,
             t.muted,
             false,
@@ -1483,12 +1464,6 @@ impl View<'_> {
             }
             self.glass(c, t, rect, 7.0, t.accent);
             c.text("Lyrics", rect, 12.5, t.text, true, true);
-            butterfly(c, rect.x + rect.w - 7.0, rect.y + 3.0, 6.5, t.accent);
-            for i in 0..9 {
-                let x = rect.x + rect.w - 30.0 + i as f32 * 2.6;
-                let h = 1.0 + ((i * 5) % 4) as f32;
-                c.line(x, rect.y + 24.5 - h / 2.0, x, rect.y + 24.5 + h / 2.0, 0.7, with_alpha(t.accent, 150));
-            }
             hits.push(Hit {
                 rect,
                 action: Action::ToggleLyrics,
@@ -1506,13 +1481,9 @@ impl View<'_> {
             None if duration > 0 => (position as f32 / duration as f32).clamp(0.0, 1.0),
             None => 0.0,
         };
-        waveform(c, timeline, t.accent);
         let hover = if duration > 0 { self.hover_weight(timeline) } else { 0.0 };
-        // A slimmer track than the volume bar, so the trace shows around it.
-        let y_mid = timeline.y + timeline.h / 2.0;
-        c.rounded(Rect::new(timeline.x, y_mid - 1.5, timeline.w, 3.0), 1.5, with_alpha(t.text, 40), None);
+        Self::crystal_slider(c, t, timeline, ratio, hover, duration > 0);
         if duration > 0 {
-            Self::crystal_slider(c, t, Rect::new(timeline.x, timeline.y, timeline.w, timeline.h), ratio, hover, true);
             hits.push(Hit {
                 rect: timeline,
                 action: Action::Seek(timeline),
@@ -1528,10 +1499,9 @@ impl View<'_> {
     fn wave_volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
         c.rounded(Rect::new(10.0, y, w - 20.0, 80.0), 12.0, 0xff142038, Some(with_alpha(t.border, 200)));
         let volume = self.data.audio.volume.unwrap_or(0);
-        wave_bars(c, 23.0, y + 22.5, t.accent);
         c.text(
             &format!("Volume {volume}%"),
-            Rect::new(42.0, y + 9.0, 100.0, 27.0),
+            Rect::new(23.0, y + 9.0, 112.0, 27.0),
             13.5,
             t.text,
             true,
@@ -1544,12 +1514,6 @@ impl View<'_> {
         };
         let picker = Rect::new(142.0, y + 10.0, w - 160.0, 25.0);
         self.glass(c, t, picker, 12.5, t.accent);
-        for (from, to) in [(14.0, 44.0), (picker.w - 50.0, picker.w - 16.0)] {
-            c.line(picker.x + from, picker.y - 2.0, picker.x + to, picker.y - 2.0, 0.8, with_alpha(t.accent, 150));
-        }
-        for x in [picker.x + 5.0, picker.x + picker.w - 5.0] {
-            sparkle(c, x, picker.y + picker.h / 2.0, 3.0, t.accent);
-        }
         let name_w = picker.w - 34.0;
         let size = (12.0 * name_w / (c.measure(output, 12.0, false) + 6.0)).clamp(10.0, 12.0);
         c.text(output, Rect::new(picker.x + 11.0, picker.y, name_w, picker.h), size, t.text, false, true);
@@ -1562,7 +1526,12 @@ impl View<'_> {
         let row = y + 56.0;
         c.icon('\u{e767}', Rect::new(21.0, row - 11.0, 22.0, 22.0), 15.0, t.text);
         let slider = Rect::new(52.0, row - 15.0, w - 162.0, 30.0);
-        Self::crystal_slider(c, t, slider, volume as f32 / 100.0, self.hover_weight(slider), true);
+        let level = volume as f32 / 100.0;
+        let hover = self.hover_weight(slider);
+        Self::crystal_slider(c, t, slider, level, hover, false);
+        let dot = 11.0 + 2.0 * hover;
+        let at = slider.x + 6.0 + (slider.w - 12.0) * level;
+        c.circle(at - dot / 2.0, row - dot / 2.0, dot, t.accent);
         hits.push(Hit {
             rect: slider,
             action: Action::Volume(slider),
@@ -3017,26 +2986,6 @@ fn glow(c: &Canvas, r: Rect, radius: f32, color: u32) {
     }
 }
 
-/// Thin double-ruled corners with stars.
-fn filigree(c: &Canvas, r: Rect, color: u32) {
-    for (x, sx) in [(r.x + 5.0, 1.0), (r.x + r.w - 5.0, -1.0)] {
-        for (y, sy) in [(r.y + 5.0, 1.0), (r.y + r.h - 5.0, -1.0)] {
-            let at = |dx: f32, dy: f32| (x + sx * dx, y + sy * dy);
-            for path in [
-                [at(0.0, 26.0), at(0.0, 9.0), at(9.0, 0.0), at(34.0, 0.0)],
-                [at(3.0, 20.0), at(3.0, 11.0), at(11.0, 3.0), at(22.0, 3.0)],
-            ] {
-                for pair in path.windows(2) {
-                    c.line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, 0.8, color);
-                }
-            }
-            sparkle(c, x + sx * 2.0, y + sy * 2.0, 4.0, color);
-            let (dx, dy) = at(38.0, 0.0);
-            c.circle(dx - 1.3, dy - 1.3, 2.6, color);
-        }
-    }
-}
-
 fn blend(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = ((a >> shift & 255) as f32, (b >> shift & 255) as f32);
@@ -3049,21 +2998,6 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
 fn wave_bars(c: &Canvas, x: f32, y: f32, color: u32) {
     for (i, h) in [6.0, 12.0, 18.0, 10.0, 6.0].into_iter().enumerate() {
         c.rounded(Rect::new(x + i as f32 * 3.8, y - h / 2.0, 2.2, h), 1.1, color, None);
-    }
-}
-
-/// Decorative sound trace behind the seek bar, swelling in bursts and fading to violet.
-fn waveform(c: &Canvas, r: Rect, color: u32) {
-    let middle = r.y + r.h / 2.0;
-    let count = (r.w / 2.4) as usize;
-    for i in 0..count {
-        let at = i as f32 / count as f32;
-        let burst = |centre: f32, spread: f32| (-((at - centre) / spread).powi(2)).exp();
-        let swell = 0.12 + burst(0.22, 0.05) * 0.8 + burst(0.31, 0.07) + burst(0.68, 0.12) * 0.45;
-        let ripple = (i as f32 * 1.9).sin().abs() * 0.75 + 0.25;
-        let h = 1.0 + 19.0 * swell.min(1.0) * ripple;
-        let x = r.x + i as f32 * 2.4;
-        c.line(x, middle - h / 2.0, x, middle + h / 2.0, 0.8, with_alpha(blend(color, VIOLET, at), 140));
     }
 }
 
