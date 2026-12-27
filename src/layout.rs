@@ -85,6 +85,7 @@ pub struct View<'a> {
     pub gaming: bool,
     pub game: &'a Metrics,
     pub expand_progress: f32,
+    pub dock_progress: f32,
     pub tab_pos: f32,
     pub page_fade: f32,
     pub page_slide: f32,
@@ -267,13 +268,22 @@ impl View<'_> {
         let t = Theme::from_settings(self.settings);
         c.set_ornate(t.ornate || t.rose);
         let progress = self.expand_progress.clamp(0.0, 1.0);
-        c.set_moving((0.001..0.995).contains(&progress) || self.page_fade < 0.999);
+        let dock_p = self.dock_progress.clamp(0.0, 1.0);
+        c.set_moving(
+            (0.001..0.995).contains(&progress)
+                || (0.001..0.995).contains(&dock_p)
+                || self.page_fade < 0.999,
+        );
         let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
             21.0
         } else {
             27.0
         };
-        let compact_radius = (h / 2.0).min(22.0);
+        let base_compact_radius = (h / 2.0).min(22.0);
+        let tuck = 12.0 * dock_p;
+        let pill_y = 0.8 * (1.0 - dock_p) - tuck;
+        let pill_h = (h - 1.6 * (1.0 - dock_p) + tuck - 0.8 * dock_p).max(2.0);
+        let compact_radius = base_compact_radius + ((pill_h / 2.0) - base_compact_radius) * dock_p;
         let target_radius = if t.pirate {
             15.0
         } else if t.rose {
@@ -282,7 +292,7 @@ impl View<'_> {
             target_radius
         };
         let radius = compact_radius + (target_radius - compact_radius) * smoothstep(0.0, 0.45, progress);
-        let r = Rect::new(0.8, 0.8, w - 1.6, h - 1.6);
+        let r = Rect::new(0.8, pill_y, w - 1.6, pill_h);
         if let Some(gradient) = t.gradient {
             c.gradient(
                 r,
@@ -298,16 +308,16 @@ impl View<'_> {
         } else {
             c.rounded(r, radius, t.background, Some(t.border));
         }
-        if t.pirate && progress > 0.4 {
-            c.with_alpha(smoothstep(0.4, 0.9, progress), || {
+        if t.pirate && progress > 0.4 && dock_p < 0.5 {
+            c.with_alpha(smoothstep(0.4, 0.9, progress) * (1.0 - dock_p), || {
             c.rounded_stroke(Rect::new(3.5, 3.5, w - 7.0, h - 7.0), radius - 2.0, 0, Some((0xff3a2616, 6.0)));
             c.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), radius, 0, Some(0xff9a7a42));
             c.rounded(Rect::new(7.0, 7.0, w - 14.0, h - 14.0), radius - 5.0, 0, Some(0xff8a6a38));
             brackets(c, Rect::new(2.0, 2.0, w - 4.0, h - 4.0), t.accent);
             });
         }
-        if t.rose && progress > 0.4 {
-            c.with_alpha(smoothstep(0.4, 0.9, progress), || {
+        if t.rose && progress > 0.4 && dock_p < 0.5 {
+            c.with_alpha(smoothstep(0.4, 0.9, progress) * (1.0 - dock_p), || {
                 c.rounded(Rect::new(4.5, 4.5, w - 9.0, h - 9.0), radius - 4.0, 0, Some(with_alpha(SILVER, 110)));
                 for (x, sx) in [(3.0, 1.0), (w - 3.0, -1.0)] {
                     for (y, sy) in [(3.0, 1.0), (h - 3.0, -1.0)] {
@@ -317,20 +327,54 @@ impl View<'_> {
             });
         }
         let mut hits = Vec::new();
-        let clip_rect = Rect::new(1.5, 1.5, (w - 3.0).max(1.0), (h - 3.0).max(1.0));
+        let clip_rect = Rect::new(1.5, pill_y + 0.7, (w - 3.0).max(1.0), (pill_h - 1.4).max(1.0));
         c.clip_rounded(clip_rect, (radius - 0.8).max(1.0), || {
-            if progress < 0.44 {
-                let compact_alpha = 1.0 - smoothstep(0.0, 0.40, progress);
-                c.with_alpha(compact_alpha, || {
-                    self.compact(c, t, w, h);
+            if dock_p > 0.25 {
+                let dock_alpha = smoothstep(0.25, 0.92, dock_p) * (1.0 - smoothstep(0.0, 0.35, progress));
+                c.with_alpha(dock_alpha, || {
+                    let has_call = !self.data.calls.is_empty();
+                    let active = has_call || self.timer_active || self.data.media.playing;
+                    let bar_w = if active { 42.0 } else { 36.0 };
+                    let bar_h = 3.0;
+                    let bar_y = ((h - 1.2) - bar_h).max(1.5) * 0.5;
+                    let bar_x = if active { (w - bar_w - 9.0) * 0.5 } else { (w - bar_w) * 0.5 };
+                    let bar_color = if has_call {
+                        with_alpha(t.positive, 220)
+                    } else if active {
+                        let pulse = 185.0 + 55.0 * (self.phase * 4.5).sin();
+                        with_alpha(t.accent, pulse.round() as u32)
+                    } else {
+                        with_alpha(t.text, 128)
+                    };
+                    c.rounded(Rect::new(bar_x, bar_y, bar_w, bar_h), bar_h * 0.5, bar_color, None);
+                    if active {
+                        let dot_color = if has_call { t.positive } else { t.accent };
+                        c.circle(bar_x + bar_w + 5.0, bar_y - 0.5, 4.0, dot_color);
+                    }
                 });
             }
-            if progress > 0.08 {
-                let panel_alpha = smoothstep(0.10, 0.88, progress);
+            if progress < 0.44 && dock_p < 0.65 {
+                let compact_alpha =
+                    (1.0 - smoothstep(0.0, 0.40, progress)) * (1.0 - smoothstep(0.0, 0.58, dock_p));
+                let compact_scale =
+                    (1.0 + 0.05 * smoothstep(0.0, 0.42, progress)) * (1.0 - 0.12 * dock_p);
+                c.with_alpha(compact_alpha, || {
+                    c.scaled(compact_scale, w / 2.0, 0.0, || {
+                        self.compact(c, t, w, h);
+                    });
+                });
+            }
+            if progress > 0.06 && dock_p < 0.65 {
+                let panel_alpha =
+                    smoothstep(0.08, 0.86, progress) * (1.0 - smoothstep(0.0, 0.40, dock_p));
                 let target_w = self.expanded_width();
                 let dx = (w - target_w) / 2.0;
                 c.with_alpha(panel_alpha, || {
-                    let grow = 0.92 + 0.08 * panel_alpha;
+                    let t_grow = self.expand_progress.clamp(0.0, 1.04);
+                    let t_smooth = t_grow.min(1.0);
+                    let ease_grow = t_smooth * t_smooth * (3.0 - 2.0 * t_smooth)
+                        + (t_grow - t_smooth);
+                    let grow = 0.93 + 0.07 * ease_grow;
                     c.scaled(grow, w / 2.0, 0.0, || c.translated(dx, 0.0, || {
                         if self.gaming {
                             self.game_panel(c, t, target_w, self.height(), &mut hits);

@@ -7,7 +7,7 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)
 ![Language](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.0.0-8A2BE2)
+![Version](https://img.shields.io/badge/version-1.0.1-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
 [**Download setup**](dynamo_setup.exe) · [Portable](Dynamo.exe) · [Screenshots](#%EF%B8%8F-screenshots) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
@@ -94,7 +94,7 @@ Installing copies Dynamo to `%LOCALAPPDATA%\Programs\Dynamo` for your account on
 | ⏱️ **Tools** | Download progress, countdown timer, stopwatch |
 | 📞 **Calls** | WhatsApp, Discord, Teams, and Telegram detection and controls, with caller name and avatar when available |
 | 🚀 **Shortcuts** | Pinned apps with icons and paging. Add them from the built-in file picker |
-| 🖥️ **Smart placement** | Follows the active monitor, optional auto-hide (touch the top edge to bring it back), hides over fullscreen apps, and dodges floating call windows |
+| 🖥️ **Smart placement** | Follows the active monitor, optional auto-hide top dock (hover the dock to bring it back), hides over fullscreen apps, and dodges floating call windows |
 | 🎮 **Gaming overlay** | FPS, frame time, 1% low, CPU, RAM, and AMD GPU load, power, temperature, and clock |
 
 To pin an accessory's battery, click the charge indicator or open **Tools → Headset & devices**.

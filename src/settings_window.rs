@@ -170,6 +170,7 @@ pub fn open(owner: HWND, settings: &Settings) {
             lpfnWndProc: Some(proc),
             hInstance: instance,
             lpszClassName: class.as_ptr(),
+            hIcon: crate::load_app_icon(false),
             hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
             hbrBackground: ptr::null_mut(),
             ..mem::zeroed()
@@ -249,6 +250,18 @@ pub fn open(owner: HWND, settings: &Settings) {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&dark as *const i32).cast(),
             mem::size_of::<i32>() as u32,
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            ICON_SMALL as WPARAM,
+            crate::load_app_icon(true) as LPARAM,
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            ICON_BIG as WPARAM,
+            crate::load_app_icon(false) as LPARAM,
         );
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -1560,7 +1573,7 @@ impl Dialog {
             ),
             (
                 "Auto hide",
-                "Fade away; touch top edge to show",
+                "Tuck into a top dock; hover to show",
                 ToggleId::AutoHide,
             ),
         ];

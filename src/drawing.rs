@@ -334,8 +334,8 @@ impl Renderer {
             .is_none_or(|surface| {
                 surface.width < width
                     || surface.height < height
-                    || surface.width > width * 2 + 256
-                    || surface.height > height * 2 + 256
+                    || surface.width > (width * 2 + 256).max(640)
+                    || surface.height > (height * 2 + 256).max(640)
             })
         {
             // Rounded up so a resize animation does not allocate a bitmap every frame.
@@ -504,8 +504,14 @@ impl Canvas<'_> {
         } else {
             TextRenderingHintAntiAliasGridFit
         };
+        let interp = if moving {
+            InterpolationModeBilinear
+        } else {
+            InterpolationModeHighQualityBicubic
+        };
         unsafe {
             GdipSetTextRenderingHint(self.graphics, hint);
+            GdipSetInterpolationMode(self.graphics, interp);
         }
     }
 

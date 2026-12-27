@@ -94,6 +94,7 @@ fn main() {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             lpszClassName: class.as_ptr(),
+            hIcon: load_app_icon(false),
             hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
             ..mem::zeroed()
         };
@@ -263,8 +264,11 @@ struct App {
     width_spring: Spring,
     height_spring: Spring,
     expand_spring: Spring,
+    dock_spring: Spring,
     tab_spring: Spring,
-    page_changed: Instant,
+    page_spring: Spring,
+    lyric_spring: Spring,
+    opacity_spring: Spring,
     page_dir: f32,
     hover_weights: HashMap<u64, f32>,
     eq_bars: [f32; 4],
@@ -295,8 +299,6 @@ struct App {
     lyrics: lyrics::Lyrics,
     lyric_index: usize,
     lyric_scroll: f32,
-    lyric_from: f32,
-    lyric_changed: Instant,
     lyric_offset: i32,
     stopwatch: Stopwatch,
     stopwatch_text: String,
@@ -356,8 +358,11 @@ impl App {
             width_spring: Spring::new(218.0),
             height_spring: Spring::new(44.0),
             expand_spring: Spring::new(0.0),
+            dock_spring: Spring::new(0.0),
             tab_spring: Spring::new(0.0),
-            page_changed: now - Duration::from_secs(1),
+            page_spring: Spring::new(1.0),
+            lyric_spring: Spring::new(0.0),
+            opacity_spring: Spring::new(255.0),
             page_dir: 1.0,
             hover_weights: HashMap::new(),
             eq_bars: [0.25, 0.55, 0.35, 0.45],
@@ -387,8 +392,6 @@ impl App {
             lyrics: lyrics::Lyrics::Idle,
             lyric_index: 0,
             lyric_scroll: 0.0,
-            lyric_from: 0.0,
-            lyric_changed: now,
             lyric_offset: 0,
             stopwatch: Stopwatch::default(),
             stopwatch_text: "00:00.0".into(),
@@ -412,13 +415,7 @@ impl App {
     }
 
     fn view(&self) -> View<'_> {
-        let elapsed = self.page_changed.elapsed().as_secs_f32();
-        let page_t = if self.settings.animation_ms == 0 {
-            1.0
-        } else {
-            (elapsed / 0.18).clamp(0.0, 1.0)
-        };
-        let ease = 1.0 - (1.0 - page_t).powi(3);
+        let page_t = self.page_spring.value.clamp(0.0, 1.0);
         View {
             settings: &self.settings,
             data: &self.data,
@@ -451,10 +448,11 @@ impl App {
             gaming: self.game_session.is_some(),
             game: &self.game_metrics,
             expand_progress: self.expand_spring.value,
+            dock_progress: self.dock_spring.value,
             tab_pos: self.tab_spring.value,
             // Starting part-way in avoids a blank blink between tabs.
-            page_fade: 0.3 + 0.7 * ease,
-            page_slide: self.page_dir * (1.0 - ease) * 14.0,
+            page_fade: 0.25 + 0.75 * page_t,
+            page_slide: self.page_dir * (1.0 - self.page_spring.value) * 16.0,
             hover_weights: &self.hover_weights,
             eq_bars: self.eq_bars,
             seek_preview: self.seek_preview,
@@ -468,7 +466,9 @@ impl App {
             self.page_dir = if new_tab >= old_tab { 1.0 } else { -1.0 };
             self.page = page;
             self.page_index = 0;
-            self.page_changed = Instant::now();
+            self.page_spring.value = 0.0;
+            self.page_spring.velocity = 0.0;
+            self.page_spring.target = 1.0;
             self.hover_weights.clear();
             self.dirty = true;
         }
@@ -595,19 +595,21 @@ impl App {
         self.phase = self.created.elapsed().as_secs_f32() * 0.48;
         if self.data.media.playing {
             self.disc_angle = (self.disc_angle + dt * 46.0) % 360.0;
+            let eq_step = 1.0 - (-14.0 * dt).exp();
             for (i, bar) in self.eq_bars.iter_mut().enumerate() {
                 let target = 0.26 + 0.74 * ((self.phase * 6.4 + i as f32 * 1.55).sin() * 0.5 + 0.5);
-                *bar += (target - *bar) * (dt * 14.0).clamp(0.0, 1.0);
+                *bar += (target - *bar) * eq_step;
             }
         } else {
+            let eq_step = 1.0 - (-10.0 * dt).exp();
             for bar in &mut self.eq_bars {
-                *bar += (0.20 - *bar) * (dt * 10.0).clamp(0.0, 1.0);
+                *bar += (0.20 - *bar) * eq_step;
             }
         }
         while let Ok(snapshot) = self.updates.try_recv() {
             self.update_snapshot(snapshot);
         }
-        self.update_lyrics(now);
+        self.update_lyrics(motion_dt);
         if let Some(session) = &self.game_session {
             while let Ok(metrics) = session.updates.try_recv() {
                 self.game_metrics = metrics;
@@ -723,7 +725,7 @@ impl App {
             // Moving the cursor off the island clears any click-to-expand hold so it collapses back to normal.
             self.event_until = now;
         }
-        if inside {
+        if inside && self.dock_spring.value < 0.45 {
             self.last_hover = now;
         }
         let pointer = if inside {
@@ -753,7 +755,7 @@ impl App {
             self.hover_weights.entry(key).or_insert(0.0);
         }
         let mut hovering = false;
-        let hover_step = (motion_dt * 16.0).clamp(0.0, 1.0);
+        let hover_step = 1.0 - (-18.0 * motion_dt).exp();
         self.hover_weights.retain(|&key, weight| {
             let target = if Some(key) == hovered_key { 1.0 } else { 0.0 };
             let prev = *weight;
@@ -817,9 +819,11 @@ impl App {
                 self.visible = false;
                 self.renderer.release_surface();
             }
-            // An auto-hiding island must not flash back once this reason passes.
+            // An auto-hiding island restores quietly as the top dock once this reason passes.
             if self.settings.auto_hide {
-                self.opacity = 0.0;
+                self.dock_spring.value = 1.0;
+                self.dock_spring.velocity = 0.0;
+                self.dock_spring.target = 1.0;
             }
             self.fast = false;
             self.set_interval(250);
@@ -828,6 +832,12 @@ impl App {
         let incoming = self.settings.expand_on_event
             && self.page == Page::Calls
             && self.data.calls.iter().any(|call| call.incoming);
+        let dock_w = if !self.data.calls.is_empty() || self.timer.active() || self.data.media.playing {
+            144.0
+        } else {
+            124.0
+        };
+        let dock_h = 11.0;
         let expanded = gaming
             || (!self.settings.auto_hide
                 && self.view().lyrics_panel()
@@ -835,20 +845,15 @@ impl App {
                 && self.data.media.playing)
             || self.drag_slider.is_some()
             || self.drag_seek.is_some()
-            || inside
+            || (inside && self.dock_spring.value < 0.65)
             || now.duration_since(self.last_hover) < Duration::from_millis(150)
             || now < self.event_until
             || incoming;
-        // While hidden only the very top screen edge reveals it; once shown, the strip
-        // down to the island keeps it there.
+        // Hovering the top dock (or the strip down to the active island) wakes it and keeps it visible.
         let at_top_edge = self.settings.auto_hide && {
-            let half = (self.width.max(220.0) * scale / 2.0) as i32;
+            let half = (self.width.max(dock_w) * scale / 2.0) as i32 + 14;
             let middle = (info.rcWork.left + info.rcWork.right) / 2;
-            let bottom = if self.visible {
-                self.rect.bottom
-            } else {
-                info.rcMonitor.top + 2
-            };
+            let bottom = (self.rect.bottom + 4).max(info.rcWork.top + (16.0 * scale) as i32);
             (cursor.x - middle).abs() <= half
                 && cursor.y >= info.rcMonitor.top
                 && cursor.y < bottom
@@ -856,112 +861,135 @@ impl App {
         if expanded || at_top_edge || self.data.calls.iter().any(|call| call.incoming) {
             self.last_active = now;
         }
-        let hidden =
+        let docked =
             self.settings.auto_hide && now.duration_since(self.last_active) > AUTO_HIDE_DELAY;
-        let opacity_target = if hidden {
-            0.0
+        let opacity_target = if docked {
+            if !self.data.calls.is_empty() || self.timer.active() || self.data.media.playing {
+                235.0
+            } else {
+                (self.settings.idle_opacity as f32 * 2.55).max(195.0)
+            }
         } else if expanded || self.view().inline_lyrics() {
             255.0
         } else {
             self.settings.idle_opacity as f32 * 2.55
         };
         let previous_opacity = self.opacity;
-        self.opacity += (opacity_target - self.opacity) * (motion_dt * 12.0).clamp(0.0, 1.0);
-        if (self.opacity - opacity_target).abs() < 0.5 {
-            self.opacity = opacity_target;
-        }
-        if hidden && self.opacity == 0.0 {
-            if self.visible {
-                unsafe {
-                    ShowWindow(self.hwnd, SW_HIDE);
-                }
-                self.visible = false;
-                self.renderer.release_surface();
-            }
-            self.fast = false;
-            self.set_interval(100);
-            return;
-        }
-        let fading = (self.opacity - opacity_target).abs() > 0.0;
+        self.opacity_spring.target = opacity_target;
+        let fading = self.opacity_spring.step(
+            motion_dt,
+            if self.settings.animation_ms == 0 { 0 } else { 220 },
+            "Smooth",
+            0.4,
+        );
+        self.opacity = self.opacity_spring.value.clamp(0.0, 255.0);
         if (self.opacity - previous_opacity).abs() > 0.1 {
             self.dirty = true;
         }
         let max_width = ((info.rcWork.right - info.rcWork.left - 16) as f32 / scale).max(240.0);
         let max_height = ((info.rcWork.bottom - info.rcWork.top - 16) as f32 / scale).max(140.0);
-        let target_width = (if expanded {
-            self.view().expanded_width()
+        let target_width = if docked {
+            dock_w
         } else {
-            self.view().compact_width()
-        })
-        .min(max_width);
-        let target_height = (if expanded { self.view().height() } else { 44.0 }).min(max_height);
+            (if expanded {
+                self.view().expanded_width()
+            } else {
+                self.view().compact_width()
+            })
+            .min(max_width)
+        };
+        let target_height = if docked {
+            dock_h
+        } else {
+            (if expanded { self.view().height() } else { 44.0 }).min(max_height)
+        };
 
         self.width_spring.target = target_width;
         self.height_spring.target = target_height;
-        self.expand_spring.target = if expanded { 1.0 } else { 0.0 };
+        self.expand_spring.target = if expanded && !docked { 1.0 } else { 0.0 };
+        self.dock_spring.target = if docked { 1.0 } else { 0.0 };
         self.tab_spring.target = tab_index(self.page);
 
-        // Opening may bounce a little; closing settles without one.
-        let size_style = if expanded || self.settings.animation_style != "Spring" {
-            self.settings.animation_style.as_str()
+        let ms = self.settings.animation_ms;
+        let style = self.settings.animation_style.as_str();
+        // Apple Dynamic Island physics: width leads slightly when opening, height tucks slightly
+        // faster when closing, and inner content settles cleanly without jitter.
+        let (w_ms, h_ms, e_ms, size_style, expand_damping) = if ms == 0 {
+            (0, 0, 0, style, 1.0)
+        } else if expanded && !docked {
+            (
+                (ms * 90 / 100).max(40),
+                (ms * 104 / 100).max(40),
+                (ms * 96 / 100).max(40),
+                style,
+                if style == "Spring" { 0.88 } else if style == "Crisp" { 0.96 } else { 1.0 },
+            )
         } else {
-            "Smooth"
+            let collapse_style = if style == "Spring" { "Smooth" } else { style };
+            (
+                (ms * 94 / 100).max(40),
+                (ms * 86 / 100).max(40),
+                (ms * 84 / 100).max(40),
+                collapse_style,
+                if style == "Crisp" { 0.96 } else { 0.95 },
+            )
         };
         let old_width = self.width;
         let old_height = self.height;
-        let w_moving = self.width_spring.step(
+        let w_moving = self.width_spring.step(motion_dt, w_ms, size_style, 0.05);
+        let h_moving = self.height_spring.step(motion_dt, h_ms, size_style, 0.05);
+        let e_moving = self.expand_spring.step_damped(motion_dt, e_ms, expand_damping, 0.002);
+        let dock_moving = self.dock_spring.step(
             motion_dt,
-            self.settings.animation_ms,
-            size_style,
-            0.05,
-        );
-        let h_moving = self.height_spring.step(
-            motion_dt,
-            self.settings.animation_ms,
-            size_style,
-            0.05,
-        );
-        let e_moving = self.expand_spring.step(
-            motion_dt,
-            self.settings.animation_ms,
-            size_style,
+            if ms == 0 {
+                0
+            } else if docked {
+                (ms * 112 / 100).max(40)
+            } else {
+                (ms * 90 / 100).max(40)
+            },
+            if docked && style == "Spring" { "Smooth" } else { style },
             0.002,
         );
         let tab_moving = self.tab_spring.step(
             motion_dt,
-            (self.settings.animation_ms * 3 / 4)
-                .max(120)
-                .min(self.settings.animation_ms),
-            "Smooth",
+            if ms == 0 { 0 } else { (ms * 78 / 100).max(110).min(ms) },
+            style,
             0.002,
         );
-        self.width = self.width_spring.value.clamp(160.0, max_width);
-        self.height = self.height_spring.value.clamp(38.0, max_height);
+        let page_fading = self.page_spring.step(
+            motion_dt,
+            if ms == 0 { 0 } else { (ms * 72 / 100).max(100).min(ms) },
+            "Smooth",
+            0.003,
+        );
+        self.width = self.width_spring.value.clamp(100.0, max_width);
+        self.height = self.height_spring.value.clamp(9.0, max_height);
         if (old_width - self.width).abs() >= 0.05
             || (old_height - self.height).abs() >= 0.05
             || e_moving
+            || dock_moving
             || tab_moving
+            || page_fading
         {
             self.dirty = true;
         }
-        let page_fading = self.settings.animation_ms > 0
-            && self.page_changed.elapsed() < Duration::from_millis(200);
-        if page_fading {
-            self.dirty = true;
-        }
-        let moving = w_moving || h_moving || e_moving || tab_moving || page_fading;
+        let moving = w_moving || h_moving || e_moving || dock_moving || tab_moving || page_fading;
         let interactive = self.expand_spring.value >= 0.72
+            && self.dock_spring.value < 0.25
             && self.height >= 95.0
             && self.width >= if gaming { 425.0 } else { 320.0 };
         // Match the parity of the work area so the window's centre never steps by a pixel.
         let mut pixel_w = (self.width * scale).ceil() as i32;
         pixel_w += (info.rcWork.right - info.rcWork.left - pixel_w) & 1;
         let pixel_h = (self.height * scale).ceil() as i32;
+        let dock_p = self.dock_spring.value.clamp(0.0, 1.0);
+        let offset_px = (self.settings.offset as f32 * (1.0 - dock_p) * scale).round() as i32;
         let Some((x, y)) = placement(
             info.rcWork,
             pixel_w,
             pixel_h,
-            (self.settings.offset as f32 * scale) as i32,
+            offset_px,
             &self.data.calls,
         ) else {
             if self.visible {
@@ -984,6 +1012,9 @@ impl App {
         }
         let lyric_scrolling =
             self.lyrics_visible && (self.lyric_scroll - self.lyric_index as f32).abs() > 0.005;
+        if lyric_scrolling {
+            self.dirty = true;
+        }
         let downloading =
             interactive && self.page == Page::Tools && !self.data.downloads.is_empty();
         let animated = downloading
@@ -1066,7 +1097,7 @@ impl App {
         });
     }
 
-    fn update_lyrics(&mut self, now: Instant) {
+    fn update_lyrics(&mut self, motion_dt: f32) {
         if !self.settings.lyrics_enabled || !self.lyrics_visible {
             return;
         }
@@ -1076,6 +1107,7 @@ impl App {
                     self.lyrics = lyrics;
                     self.lyric_index = 0;
                     self.lyric_scroll = 0.0;
+                    self.lyric_spring = Spring::new(0.0);
                     self.dirty = true;
                 }
             }
@@ -1085,7 +1117,7 @@ impl App {
             self.lyrics_track = track.clone();
             self.lyric_index = 0;
             self.lyric_scroll = 0.0;
-            self.lyric_from = 0.0;
+            self.lyric_spring = Spring::new(0.0);
             if let Some(track) = track {
                 self.lyrics = lyrics::Lyrics::Loading;
                 self.lyrics_service
@@ -1113,13 +1145,12 @@ impl App {
                 .lyrics
                 .active_line(self.data.media.position(), self.lyric_offset + lead);
             if index != self.lyric_index {
-                self.set_lyric_index(index, now);
+                self.set_lyric_index(index);
             }
         }
-        let progress =
-            (now.duration_since(self.lyric_changed).as_secs_f32() / 0.40).clamp(0.0, 1.0);
-        self.lyric_scroll = self.lyric_from
-            + (self.lyric_index as f32 - self.lyric_from) * (1.0 - (1.0 - progress).powi(3));
+        let lyric_ms = if self.settings.animation_ms == 0 { 0 } else { 360 };
+        self.lyric_spring.step(motion_dt, lyric_ms, "Smooth", 0.003);
+        self.lyric_scroll = self.lyric_spring.value;
     }
 
     fn filter_cleared(&self, notices: &mut Vec<notifications::Notice>) {
@@ -1158,15 +1189,13 @@ impl App {
         self.dirty = true;
     }
 
-    fn set_lyric_index(&mut self, index: usize, now: Instant) {
-        let from = self.lyric_scroll;
-        self.lyric_from = if (index as f32 - from).abs() > 4.0 {
-            index as f32 - (index as f32 - from).signum()
-        } else {
-            from
-        };
+    fn set_lyric_index(&mut self, index: usize) {
+        let current = self.lyric_spring.value;
+        if (index as f32 - current).abs() > 4.0 {
+            self.lyric_spring.value = index as f32 - (index as f32 - current).signum() * 1.5;
+        }
         self.lyric_index = index;
-        self.lyric_changed = now;
+        self.lyric_spring.target = index as f32;
         self.dirty = true;
     }
 
@@ -1264,10 +1293,11 @@ impl App {
             .map(|hit| hit.action.clone())
         {
             self.action(action, x);
-        } else if self.height <= 46.0 {
+        } else if self.height <= 46.0 || self.dock_spring.value > 0.35 {
             if !self.data.calls.is_empty() {
                 self.set_page(Page::Calls);
             }
+            self.last_active = Instant::now();
             self.event_until = Instant::now() + EXPAND_TIME;
         }
         self.dirty = true;
@@ -1411,7 +1441,7 @@ impl App {
                     .lyric_index
                     .saturating_add_signed(step as isize)
                     .min(self.lyrics.lines().len().saturating_sub(1));
-                self.set_lyric_index(index, Instant::now());
+                self.set_lyric_index(index);
             }
             Action::LyricOffset(step) => {
                 self.lyric_offset = (self.lyric_offset + step).clamp(-10000, 10000)
@@ -1488,7 +1518,7 @@ impl App {
             icon.uID = 1;
             icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             icon.uCallbackMessage = TRAY_MESSAGE;
-            icon.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+            icon.hIcon = load_app_icon(true);
             for (dest, value) in icon
                 .szTip
                 .iter_mut()
@@ -1548,6 +1578,7 @@ impl App {
             DestroyMenu(menu);
             match selected {
                 1 => {
+                    self.last_active = Instant::now();
                     self.event_until = Instant::now() + EXPAND_TIME;
                     self.dirty = true;
                 }
@@ -1578,6 +1609,27 @@ fn tab_index(page: Page) -> f32 {
     }
 }
 
+pub fn load_app_icon(small: bool) -> HICON {
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let cx = GetSystemMetrics(if small { SM_CXSMICON } else { SM_CXICON });
+        let cy = GetSystemMetrics(if small { SM_CYSMICON } else { SM_CYICON });
+        let icon = LoadImageW(
+            instance,
+            1usize as *const u16,
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        ) as HICON;
+        if !icon.is_null() {
+            icon
+        } else {
+            LoadIconW(ptr::null_mut(), IDI_APPLICATION)
+        }
+    }
+}
+
 struct Spring {
     value: f32,
     velocity: f32,
@@ -1594,27 +1646,58 @@ impl Spring {
     }
 
     fn step(&mut self, dt: f32, duration_ms: u64, style: &str, tolerance: f32) -> bool {
+        let (eff_ms, zeta) = match style {
+            "Smooth" => (duration_ms, 1.0),
+            "Crisp" => (if duration_ms == 0 { 0 } else { (duration_ms * 78 / 100).max(40) }, 0.96),
+            _ => (duration_ms, 0.80),
+        };
+        self.step_damped(dt, eff_ms, zeta, tolerance)
+    }
+
+    /// Exact analytical damped harmonic oscillator solver for Apple-like velocity-continuous
+    /// motion across arbitrary refresh rates without numerical integration drift.
+    fn step_damped(&mut self, dt: f32, duration_ms: u64, zeta: f32, tolerance: f32) -> bool {
         if duration_ms == 0 {
             let changed = (self.value - self.target).abs() > f32::EPSILON;
             self.value = self.target;
             self.velocity = 0.0;
             return changed;
         }
-        let duration_s = (duration_ms as f32 / 1000.0).max(0.05);
-        let (omega, zeta) = match style {
-            "Smooth" => (5.8 / duration_s, 1.0),
-            "Crisp" => (7.4 / duration_s, 1.04),
-            _ => (5.6 / duration_s, 0.80),
+        let duration_s = (duration_ms as f64 / 1000.0).max(0.05);
+        let omega = std::f64::consts::TAU / duration_s;
+        let zeta = (zeta as f64).clamp(0.25, 2.5);
+        let t = (dt as f64).clamp(0.0, 0.05);
+        let target = self.target as f64;
+        let dx0 = self.value as f64 - target;
+        let v0 = self.velocity as f64;
+
+        let (dx, v) = if t <= 0.0 {
+            (dx0, v0)
+        } else if (zeta - 1.0).abs() < 1e-4 {
+            let exp = (-omega * t).exp();
+            let c2 = v0 + omega * dx0;
+            (exp * (dx0 + c2 * t), exp * (v0 - omega * c2 * t))
+        } else if zeta < 1.0 {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let exp = (-zeta * omega * t).exp();
+            let b = (v0 + zeta * omega * dx0) / wd;
+            let (sin, cos) = (wd * t).sin_cos();
+            let dx = exp * (dx0 * cos + b * sin);
+            let v = exp * (v0 * cos - (zeta * omega * v0 + omega * omega * dx0) / wd * sin);
+            (dx, v)
+        } else {
+            let gamma = omega * (zeta * zeta - 1.0).sqrt();
+            let r1 = -zeta * omega + gamma;
+            let r2 = -zeta * omega - gamma;
+            let c1 = (v0 - r2 * dx0) / (2.0 * gamma);
+            let c2 = dx0 - c1;
+            let e1 = (r1 * t).exp();
+            let e2 = (r2 * t).exp();
+            (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
         };
-        let total_dt = dt.clamp(0.0, 0.05);
-        let steps = ((total_dt / 0.004).ceil() as u32).max(1);
-        let h = total_dt / steps as f32;
-        for _ in 0..steps {
-            let accel =
-                omega * omega * (self.target - self.value) - 2.0 * zeta * omega * self.velocity;
-            self.velocity += accel * h;
-            self.value += self.velocity * h;
-        }
+
+        self.value = (target + dx) as f32;
+        self.velocity = v as f32;
         if (self.target - self.value).abs() < tolerance && self.velocity.abs() < tolerance * 8.0 {
             self.value = self.target;
             self.velocity = 0.0;
@@ -2017,6 +2100,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TRAY_MESSAGE => match lp as u32 {
                     WM_RBUTTONUP => app.menu(),
                     WM_LBUTTONUP => {
+                        app.last_active = Instant::now();
                         app.event_until = Instant::now() + EXPAND_TIME;
                         app.dirty = true;
                     }
