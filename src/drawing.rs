@@ -48,11 +48,13 @@ impl Rect {
 pub struct Renderer {
     token: usize,
     font: *mut GpFontFamily,
+    semibold: *mut GpFontFamily,
+    symbols: *mut GpFontFamily,
     art: Option<Artwork>,
     avatar: Option<Artwork>,
     avatar_source: String,
     icons: RefCell<HashMap<String, *mut GpBitmap>>,
-    fonts: RefCell<HashMap<(i32, bool), *mut GpFont>>,
+    fonts: RefCell<HashMap<(i32, Face), *mut GpFont>>,
     surface: RefCell<Option<Surface>>,
 }
 
@@ -123,15 +125,31 @@ impl Drop for Surface {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    Regular,
+    Semibold,
+    Symbols,
+}
+
 struct Artwork {
     bytes: Arc<Vec<u8>>,
     image: *mut GpBitmap,
+    /// Square-cropped copy used for the player cover.
+    cover: *mut GpBitmap,
+    /// A few pixels of the cover, stretched into a soft backdrop.
+    blur: *mut GpBitmap,
     stream: *mut std::ffi::c_void,
 }
 
 impl Drop for Artwork {
     fn drop(&mut self) {
         unsafe {
+            for image in [self.cover, self.blur] {
+                if !image.is_null() {
+                    GdipDisposeImage(image.cast());
+                }
+            }
             if !self.image.is_null() {
                 GdipDisposeImage(self.image.cast());
             }
@@ -158,9 +176,13 @@ impl Artwork {
             let mut artwork = Self {
                 bytes,
                 image: ptr::null_mut(),
+                cover: ptr::null_mut(),
+                blur: ptr::null_mut(),
                 stream,
             };
             if GdipCreateBitmapFromStream(stream, &mut artwork.image) == 0 {
+                artwork.cover = square_copy(artwork.image, 256);
+                artwork.blur = square_copy(artwork.cover, 6);
                 Some(artwork)
             } else {
                 None
@@ -187,9 +209,16 @@ impl Renderer {
             if GdipCreateFontFamilyFromName(name.as_ptr(), ptr::null_mut(), &mut font) != 0 {
                 GdipGetGenericFontFamilySansSerif(&mut font);
             }
+            let semibold = family("Segoe UI Semibold");
+            let mut symbols = family("Segoe Fluent Icons");
+            if symbols.is_null() {
+                symbols = family("Segoe MDL2 Assets");
+            }
             Some(Self {
                 token,
                 font,
+                semibold,
+                symbols,
                 art: None,
                 avatar: None,
                 avatar_source: String::new(),
@@ -319,6 +348,18 @@ impl Renderer {
         let canvas = Canvas {
             graphics,
             font: self.font,
+            semibold: self.semibold,
+            symbols: self.symbols,
+            cover: self
+                .art
+                .as_ref()
+                .map(|a| a.cover)
+                .unwrap_or(ptr::null_mut()),
+            blur: self
+                .art
+                .as_ref()
+                .map(|a| a.blur)
+                .unwrap_or(ptr::null_mut()),
             icons: &self.icons,
             fonts: &self.fonts,
             image: self
@@ -353,8 +394,10 @@ impl Drop for Renderer {
             for (_, font) in self.fonts.get_mut().drain() {
                 GdipDeleteFont(font);
             }
-            if !self.font.is_null() {
-                GdipDeleteFontFamily(self.font);
+            for family in [self.font, self.semibold, self.symbols] {
+                if !family.is_null() {
+                    GdipDeleteFontFamily(family);
+                }
             }
             GdiplusShutdown(self.token);
         }
@@ -364,10 +407,14 @@ impl Drop for Renderer {
 pub struct Canvas<'a> {
     graphics: *mut GpGraphics,
     font: *mut GpFontFamily,
+    semibold: *mut GpFontFamily,
+    symbols: *mut GpFontFamily,
+    cover: *mut GpBitmap,
+    blur: *mut GpBitmap,
     image: *mut GpBitmap,
     avatar: *mut GpBitmap,
     icons: &'a RefCell<HashMap<String, *mut GpBitmap>>,
-    fonts: &'a RefCell<HashMap<(i32, bool), *mut GpFont>>,
+    fonts: &'a RefCell<HashMap<(i32, Face), *mut GpFont>>,
     alpha: Cell<f32>,
 }
 
@@ -520,6 +567,235 @@ impl Canvas<'_> {
         }
     }
 
+    unsafe fn font_for(&self, size: f32, face: Face) -> *mut GpFont {
+        let key = ((size * 10.0).round() as i32, face);
+        *self.fonts.borrow_mut().entry(key).or_insert_with(|| {
+            let (family, style) = match face {
+                Face::Semibold if !self.semibold.is_null() => (self.semibold, FontStyleRegular),
+                Face::Semibold => (self.font, FontStyleBold),
+                Face::Symbols if !self.symbols.is_null() => (self.symbols, FontStyleRegular),
+                _ => (self.font, FontStyleRegular),
+            };
+            let mut font = ptr::null_mut();
+            GdipCreateFont(family, size, style, UnitPixel, &mut font);
+            font
+        })
+    }
+
+    /// Width of a single line of text, without GDI+'s default side padding.
+    pub fn measure(&self, value: &str, size: f32, bold: bool) -> f32 {
+        let value: Vec<u16> = value.encode_utf16().collect();
+        if value.is_empty() {
+            return 0.0;
+        }
+        unsafe {
+            let font = self.font_for(size, if bold { Face::Semibold } else { Face::Regular });
+            let mut format = ptr::null_mut();
+            GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut format);
+            let layout = Rect::new(0.0, 0.0, 2000.0, size * 3.0).gdip();
+            let mut bounds: RectF = mem::zeroed();
+            GdipMeasureString(
+                self.graphics,
+                value.as_ptr(),
+                value.len() as i32,
+                font,
+                &layout,
+                format,
+                &mut bounds,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            GdipDeleteStringFormat(format);
+            (bounds.Width - size / 3.0).max(0.0)
+        }
+    }
+
+    /// Left-aligned text whose first glyph starts at `x`, sized to fit.
+    pub fn text_left(
+        &self,
+        value: &str,
+        x: f32,
+        y: f32,
+        h: f32,
+        size: f32,
+        color: u32,
+        bold: bool,
+    ) {
+        let width = self.measure(value, size, bold) + size;
+        let rect = Rect::new(x - size / 6.0, y, width, h);
+        self.draw_text(value, rect, size, color, bold, false, false);
+    }
+
+    /// A glyph from the Windows symbol font, centred in `rect`.
+    pub fn icon(&self, glyph: char, rect: Rect, size: f32, color: u32) {
+        let color = self.color(color);
+        if (color >> 24) == 0 {
+            return;
+        }
+        let mut buffer = [0u16; 2];
+        let value = glyph.encode_utf16(&mut buffer);
+        unsafe {
+            let font = self.font_for(size, Face::Symbols);
+            if font.is_null() {
+                return;
+            }
+            let mut format = ptr::null_mut();
+            GdipCreateStringFormat(StringFormatFlagsNoWrap | StringFormatFlagsNoClip, 0, &mut format);
+            GdipSetStringFormatAlign(format, StringAlignmentCenter);
+            GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+            let brush = solid(color);
+            GdipDrawString(
+                self.graphics,
+                value.as_ptr(),
+                value.len() as i32,
+                font,
+                &rect.gdip(),
+                format,
+                brush.cast(),
+            );
+            GdipDeleteBrush(brush.cast());
+            GdipDeleteStringFormat(format);
+        }
+    }
+
+    pub fn triangle(&self, points: [(f32, f32); 3], fill: u32) {
+        let fill = self.color(fill);
+        let points = points.map(|(x, y)| PointF { X: x, Y: y });
+        unsafe {
+            let brush = solid(fill);
+            GdipFillPolygon(
+                self.graphics,
+                brush.cast(),
+                points.as_ptr(),
+                3,
+                FillModeAlternate,
+            );
+            GdipDeleteBrush(brush.cast());
+        }
+    }
+
+    /// Previous / next track glyph centred on (`x`, `y`).
+    pub fn skip(&self, x: f32, y: f32, forward: bool, color: u32) {
+        let side = if forward { 1.0 } else { -1.0 };
+        self.triangle(
+            [
+                (x - 5.5 * side, y - 6.5),
+                (x + 4.0 * side, y),
+                (x - 5.5 * side, y + 6.5),
+            ],
+            color,
+        );
+        self.rounded(
+            Rect::new(x + 4.5 * side - 1.25, y - 6.5, 2.5, 13.0),
+            1.0,
+            color,
+            None,
+        );
+    }
+
+    pub fn spotify(&self, x: f32, y: f32, d: f32, color: u32, wave: u32) {
+        self.circle(x, y, d, color);
+        let wave = self.color(wave);
+        unsafe {
+            for (inset, top, width) in [(0.18, 0.28, 1.5), (0.23, 0.46, 1.25), (0.28, 0.63, 1.1)] {
+                let mut pen = ptr::null_mut();
+                if GdipCreatePen1(wave, width, UnitPixel, &mut pen) == 0 {
+                    GdipSetPenStartCap(pen, LineCapRound);
+                    GdipSetPenEndCap(pen, LineCapRound);
+                    let span = d * (1.0 - inset * 2.0);
+                    GdipDrawArc(
+                        self.graphics,
+                        pen,
+                        x + d * inset,
+                        y + d * top,
+                        span,
+                        span * 0.6,
+                        215.0,
+                        110.0,
+                    );
+                    GdipDeletePen(pen);
+                }
+            }
+        }
+    }
+
+    /// The album cover as a rounded square, or a placeholder when there is none.
+    pub fn cover(&self, rect: Rect, radius: f32, fallback: u32, note: u32) {
+        if self.cover.is_null() {
+            self.rounded(rect, radius, fallback, None);
+            self.text("♫", rect, rect.h * 0.34, note, false, true);
+        } else {
+            self.textured(self.cover, rect, radius);
+        }
+    }
+
+    /// Soft wash of the cover's colours behind the player, dimmed by `veil`.
+    pub fn backdrop(&self, rect: Rect, radius: f32, veil: u32) {
+        if self.blur.is_null() {
+            return;
+        }
+        self.textured(self.blur, rect, radius);
+        self.rounded(rect, radius, veil, None);
+    }
+
+    /// Fills a rounded rectangle with a stretched image, keeping edges antialiased and
+    /// honouring the current fade.
+    fn textured(&self, image: *mut GpBitmap, rect: Rect, radius: f32) {
+        unsafe {
+            let (mut width, mut height) = (0, 0);
+            GdipGetImageWidth(image.cast(), &mut width);
+            GdipGetImageHeight(image.cast(), &mut height);
+            if width == 0 || height == 0 {
+                return;
+            }
+            let mut attributes = ptr::null_mut();
+            if GdipCreateImageAttributes(&mut attributes) != 0 {
+                return;
+            }
+            let mut matrix = ColorMatrix { m: [0.0; 25] };
+            for i in 0..5 {
+                matrix.m[i * 6] = 1.0;
+            }
+            matrix.m[18] = self.alpha.get();
+            GdipSetImageAttributesColorMatrix(
+                attributes,
+                ColorAdjustTypeDefault,
+                1,
+                &matrix,
+                ptr::null(),
+                ColorMatrixFlagsDefault,
+            );
+            let mut brush = ptr::null_mut();
+            let path = round_path(rect, radius);
+            if !path.is_null()
+                && GdipCreateTextureIA(
+                    image.cast(),
+                    attributes,
+                    0.0,
+                    0.0,
+                    width as f32,
+                    height as f32,
+                    &mut brush,
+                ) == 0
+            {
+                GdipSetTextureWrapMode(brush, WrapModeTileFlipXY);
+                GdipTranslateTextureTransform(brush, rect.x, rect.y, MatrixOrderPrepend);
+                GdipScaleTextureTransform(
+                    brush,
+                    rect.w / width as f32,
+                    rect.h / height as f32,
+                    MatrixOrderPrepend,
+                );
+                GdipFillPath(self.graphics, brush.cast(), path);
+                GdipDeleteBrush(brush.cast());
+            }
+            if !path.is_null() {
+                GdipDeletePath(path);
+            }
+            GdipDisposeImageAttributes(attributes);
+        }
+    }
+
     pub fn text(&self, value: &str, rect: Rect, size: f32, color: u32, bold: bool, center: bool) {
         self.draw_text(value, rect, size, color, bold, center, false);
     }
@@ -551,23 +827,7 @@ impl Canvas<'_> {
         }
         let value: Vec<u16> = value.encode_utf16().collect();
         unsafe {
-            let key = ((size * 10.0).round() as i32, bold);
-            let mut fonts = self.fonts.borrow_mut();
-            let font = *fonts.entry(key).or_insert_with(|| {
-                let mut font = ptr::null_mut();
-                GdipCreateFont(
-                    self.font,
-                    size,
-                    if bold {
-                        FontStyleBold
-                    } else {
-                        FontStyleRegular
-                    },
-                    UnitPixel,
-                    &mut font,
-                );
-                font
-            });
+            let font = self.font_for(size, if bold { Face::Semibold } else { Face::Regular });
             if font.is_null() {
                 return;
             }
@@ -967,6 +1227,62 @@ fn local_avatar(source: &str) -> Option<Vec<u8>> {
         "png" | "jpg" | "jpeg" | "bmp" | "gif" => fs::read(path).ok(),
         _ => None,
     }
+}
+
+unsafe fn family(name: &str) -> *mut GpFontFamily {
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut family = ptr::null_mut();
+    if GdipCreateFontFamilyFromName(name.as_ptr(), ptr::null_mut(), &mut family) != 0 {
+        return ptr::null_mut();
+    }
+    family
+}
+
+/// Centre-cropped square resample of `source`.
+unsafe fn square_copy(source: *mut GpBitmap, size: i32) -> *mut GpBitmap {
+    let (mut width, mut height) = (0, 0);
+    if source.is_null()
+        || GdipGetImageWidth(source.cast(), &mut width) != 0
+        || GdipGetImageHeight(source.cast(), &mut height) != 0
+    {
+        return ptr::null_mut();
+    }
+    let side = width.min(height) as f32;
+    let mut copy = ptr::null_mut();
+    // 0x000e200b is PixelFormat32bppPARGB.
+    if side <= 0.0
+        || GdipCreateBitmapFromScan0(size, size, 0, 0x000e200b, ptr::null(), &mut copy) != 0
+    {
+        return ptr::null_mut();
+    }
+    let mut graphics = ptr::null_mut();
+    if GdipGetImageGraphicsContext(copy.cast(), &mut graphics) == 0 {
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
+        // Mirror at the borders so resampling does not fade the edges to transparent.
+        let mut attributes = ptr::null_mut();
+        GdipCreateImageAttributes(&mut attributes);
+        GdipSetImageAttributesWrapMode(attributes, WrapModeTileFlipXY, 0, 0);
+        GdipDrawImageRectRect(
+            graphics,
+            source.cast(),
+            0.0,
+            0.0,
+            size as f32,
+            size as f32,
+            (width as f32 - side) / 2.0,
+            (height as f32 - side) / 2.0,
+            side,
+            side,
+            UnitPixel,
+            attributes,
+            0,
+            ptr::null_mut(),
+        );
+        GdipDisposeImageAttributes(attributes);
+        GdipDeleteGraphics(graphics);
+    }
+    copy
 }
 
 unsafe fn solid(color: u32) -> *mut GpSolidFill {

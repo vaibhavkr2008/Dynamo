@@ -7,7 +7,7 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)
 ![Language](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.3.1-8A2BE2)
+![Version](https://img.shields.io/badge/version-0.3.2-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
 [**Download Island.exe**](Island.exe) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
@@ -33,9 +33,9 @@ Dynamo is a single portable `Island.exe`. It has no installer, no runtime, and n
 
 | | |
 | --- | --- |
-| 🎵 **Media** | Rotating album disc, progress and seeking, master volume, mute, audio output switching |
+| 🎵 **Media** | Album art player with blurred backdrop, progress and seeking, master volume, mute, audio output switching |
 | 🎤 **Synced lyrics** | Inline in the pill, or as a side panel or stacked layout, with adjustable timing |
-| 🔔 **Notifications** | Live toasts plus recent history, per-app exclusions, and app icons |
+| 🔔 **Notifications** | Live toasts plus recent history, Clear all, per-app exclusions, and app icons |
 | 🔋 **Battery** | Laptop, headset, and Bluetooth accessory charge, with a device you can pin |
 | ⏱️ **Tools** | Download progress, countdown timer, stopwatch |
 | 📞 **Calls** | WhatsApp, Discord, Teams, and Telegram detection and controls, with caller name and avatar when available |

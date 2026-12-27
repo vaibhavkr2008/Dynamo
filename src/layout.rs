@@ -136,9 +136,9 @@ impl View<'_> {
 
     fn now_height(&self) -> f32 {
         Self::HEADER
-            + if self.settings.media { 158.0 } else { 0.0 }
-            + if self.settings.audio { 89.0 } else { 0.0 }
-            + 12.0
+            + if self.settings.media { 160.0 } else { 0.0 }
+            + if self.settings.audio { 88.0 } else { 0.0 }
+            + 2.0
     }
 
     pub fn expanded_width(&self) -> f32 {
@@ -188,7 +188,7 @@ impl View<'_> {
                     } else {
                         0.0
                     }
-                    + 13.0
+                    + 3.0
             }
             Page::Apps => {
                 Self::HEADER
@@ -200,7 +200,7 @@ impl View<'_> {
                     + if self.settings.pinned.len() >= 6 {
                         42.0
                     } else {
-                        13.0
+                        3.0
                     }
             }
             Page::Calls => 258.0,
@@ -367,7 +367,7 @@ impl View<'_> {
     fn compact(&self, c: &Canvas, t: Theme, w: f32, h: f32) {
         let y = ((h - 44.0) / 2.0).clamp(0.0, 6.0);
         let right = if let Some(device) = self.headset() {
-            device_icon(c, device, w - 56.0, y + 13.0, t);
+            device_icon(c, device, w - 56.0, y + 13.0, t.accent);
             c.text(
                 &format!("{}%", device.percent),
                 Rect::new(w - 37.0, y + 7.0, 32.0, 30.0),
@@ -539,20 +539,17 @@ impl View<'_> {
         } else {
             "Call active"
         };
-        c.circle(
-            15.0,
-            18.0,
-            9.0,
-            if self.data.calls.is_empty() {
-                t.accent
-            } else {
-                t.positive
-            },
-        );
+        let dot = if self.data.calls.is_empty() {
+            t.text
+        } else {
+            t.positive
+        };
+        c.circle(13.0, 18.5, 11.0, with_alpha(dot, 60));
+        c.circle(16.0, 21.5, 5.0, dot);
         c.text(
             label,
             Rect::new(29.0, 8.0, 116.0, 31.0),
-            15.5,
+            16.5,
             t.text,
             true,
             false,
@@ -563,50 +560,38 @@ impl View<'_> {
                 action: Action::Page(Page::Calls),
             });
         }
-        let mut right = w - 51.0;
+        let mut right = w - 49.0;
         if let Some(percent) = self.data.battery.percent.filter(|_| self.settings.battery) {
-            right -= 62.0;
-            c.battery(right, 20.0, percent, self.data.battery.plugged, t);
-            c.text(
-                &format!("{percent}%"),
-                Rect::new(right + 27.0, 10.0, 35.0, 30.0),
-                12.0,
-                t.muted,
-                false,
-                true,
-            );
+            let text = format!("{percent}%");
+            let tw = c.measure(&text, 13.0, true);
+            right -= tw + 2.0;
+            c.text_left(&text, right, 9.0, 30.0, 13.0, t.text, true);
+            right -= 30.0;
+            c.battery(right, 18.5, percent, self.data.battery.plugged, t);
+            right -= 14.0;
         }
         if let Some(device) = self.headset() {
-            right -= 66.0;
-            device_icon(c, device, right + 2.0, 17.0, t);
-            c.text(
-                &format!("{}%", device.percent),
-                Rect::new(right + 20.0, 10.0, 42.0, 30.0),
-                12.0,
-                if device.percent < 25 {
-                    t.danger
-                } else {
-                    t.text
-                },
-                true,
-                true,
-            );
+            let text = format!("{}%", device.percent);
+            let tw = c.measure(&text, 13.0, true);
+            right -= tw;
+            let color = if device.percent < 25 { t.danger } else { t.text };
+            c.text_left(&text, right, 9.0, 30.0, 13.0, color, true);
+            right -= 24.0;
+            device_icon(c, device, right, 16.0, t.text);
             hits.push(Hit {
-                rect: Rect::new(right, 8.0, 58.0, 32.0),
+                rect: Rect::new(right - 4.0, 8.0, tw + 32.0, 32.0),
                 action: Action::Page(Page::Bluetooth),
             });
         }
-        self.button(
-            c,
-            t,
-            hits,
-            Rect::new(w - 39.0, 7.0, 31.0, 32.0),
-            "⚙",
-            Action::Settings,
-            false,
-            None,
-        );
-        let tabw = (w - 24.0) / 4.0;
+        let gear = Rect::new(w - 37.0, 10.0, 27.0, 27.0);
+        self.pill(c, t, gear, false);
+        c.icon('\u{e713}', gear, 14.0, t.text);
+        hits.push(Hit {
+            rect: gear,
+            action: Action::Settings,
+        });
+
+        let tabw = (w - 23.0) / 4.0;
         let tabs = [
             (Page::Now, "Now"),
             (Page::Inbox, "Inbox"),
@@ -614,50 +599,66 @@ impl View<'_> {
             (Page::Apps, "Apps"),
         ];
         c.rounded(
-            Rect::new(12.0, 47.0, w - 24.0, 40.0),
-            15.0,
-            0x50101825,
-            None,
+            Rect::new(10.0, 48.0, w - 20.0, 37.0),
+            18.5,
+            with_alpha(t.text, 13),
+            Some(with_alpha(t.text, 14)),
         );
-        let indicator_x = 15.0 + self.tab_pos.clamp(0.0, 3.0) * tabw;
+        let indicator_x = 13.0 + self.tab_pos.clamp(0.0, 3.0) * tabw;
         c.rounded(
-            Rect::new(indicator_x, 50.0, tabw - 6.0, 34.0),
-            10.0,
-            with_alpha(t.accent, 45),
-            Some(with_alpha(t.accent, 150)),
+            Rect::new(indicator_x, 51.0, tabw - 3.0, 31.0),
+            15.5,
+            with_alpha(t.text, 30),
+            Some(with_alpha(t.text, 34)),
         );
         for (i, (page, label)) in tabs.into_iter().enumerate() {
             let active = self.page == page
                 || (page == Page::Now && self.page == Page::Outputs)
                 || (page == Page::Tools && [Page::Bluetooth, Page::Downloads].contains(&self.page));
-            let label = if page == Page::Inbox && !self.data.notifications.is_empty() {
-                format!("Inbox {}", self.data.notifications.len().min(99))
-            } else {
-                label.into()
-            };
-            let rect = Rect::new(15.0 + i as f32 * tabw, 50.0, tabw - 6.0, 34.0);
+            let rect = Rect::new(13.0 + i as f32 * tabw, 51.0, tabw - 3.0, 31.0);
             let hover = self.hover_weight(rect);
             if !active && hover > 0.02 {
                 c.rounded(
                     rect,
-                    10.0,
-                    with_alpha(t.accent, (26.0 * hover).round() as u32),
+                    15.5,
+                    with_alpha(t.text, (16.0 * hover).round() as u32),
                     None,
                 );
             }
-            c.text(
-                &label,
-                rect,
-                13.0,
-                if active { t.accent } else { t.text },
-                active,
-                true,
-            );
+            let color = if active {
+                t.text
+            } else {
+                with_alpha(t.text, 215)
+            };
+            if page == Page::Inbox && !self.data.notifications.is_empty() {
+                let count = self.data.notifications.len().min(99).to_string();
+                let label_w = c.measure(label, 13.0, active);
+                let badge_w = (c.measure(&count, 11.0, true) + 9.0).max(18.0);
+                let x = rect.x + (rect.w - label_w - 6.0 - badge_w) / 2.0;
+                c.text_left(label, x, rect.y, rect.h, 13.0, color, active);
+                let badge = Rect::new(x + label_w + 6.0, rect.y + 7.0, badge_w, 17.0);
+                c.rounded(badge, 8.5, with_alpha(t.text, 30), None);
+                c.text(&count, badge, 11.0, t.text, true, true);
+            } else {
+                c.text(label, rect, 13.0, color, active, true);
+            }
             hits.push(Hit {
                 rect,
                 action: Action::Page(page),
             });
         }
+    }
+
+    /// The translucent capsule behind every button.
+    fn pill(&self, c: &Canvas, t: Theme, rect: Rect, active: bool) {
+        let hover = self.hover_weight(rect);
+        let (fill, stroke) = if active { (44.0, 60.0) } else { (18.0, 22.0) };
+        c.rounded(
+            rect,
+            rect.h / 2.0,
+            with_alpha(t.text, (fill + 18.0 * hover).round() as u32),
+            Some(with_alpha(t.text, (stroke + 30.0 * hover).round() as u32)),
+        );
     }
 
     fn hover_weight(&self, rect: Rect) -> f32 {
@@ -682,31 +683,12 @@ impl View<'_> {
         active: bool,
         color: Option<u32>,
     ) {
-        let hover = self.hover_weight(rect);
-        if active {
-            let alpha = (45.0 + 22.0 * hover).round() as u32;
-            c.rounded(
-                rect,
-                10.0,
-                with_alpha(t.accent, alpha),
-                Some(with_alpha(t.accent, 150)),
-            );
-        } else {
-            c.rounded(rect, 10.0, 0x161e2940, None);
-            if hover > 0.02 {
-                c.rounded(
-                    rect,
-                    10.0,
-                    with_alpha(t.accent, (32.0 * hover).round() as u32),
-                    Some(with_alpha(t.accent, (68.0 * hover).round() as u32)),
-                );
-            }
-        }
+        self.pill(c, t, rect, active);
         c.text(
             label,
             rect,
             13.0,
-            color.unwrap_or(if active { t.accent } else { t.text }),
+            color.unwrap_or(t.text),
             active,
             true,
         );
@@ -738,218 +720,304 @@ impl View<'_> {
     fn now(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
         let mut y = Self::HEADER;
         if self.settings.media {
-            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 150.0));
-            c.disc(
-                Rect::new(24.0, y + 10.0, 91.0, 91.0),
-                t.accent,
-                self.disc_angle,
-            );
-            let track = &self.data.media;
-            let available = !track.title.is_empty();
-            c.text(
-                if available {
-                    &track.title
-                } else {
-                    "No media playing"
-                },
-                Rect::new(126.0, y + 6.0, w - 148.0, 32.0),
-                20.0,
-                t.text,
-                true,
-                false,
-            );
-            c.text(
-                if available {
-                    &track.artist
-                } else {
-                    "Open a music app"
-                },
-                Rect::new(126.0, y + 38.0, w - 148.0, 25.0),
-                14.0,
-                t.muted,
-                false,
-                false,
-            );
-            let button_w = (w - 148.0) / 4.0;
-            for (i, (label, action)) in [
-                ("‹‹", Action::Command(Command::Previous)),
-                (
-                    if track.playing { "Ⅱ" } else { "▶" },
-                    Action::Command(Command::PlayPause),
-                ),
-                ("››", Action::Command(Command::Next)),
-                ("Lyrics", Action::ToggleLyrics),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if i == 3 && !self.settings.lyrics_enabled {
-                    continue;
-                }
-                self.button(
-                    c,
-                    t,
-                    hits,
-                    Rect::new(126.0 + i as f32 * button_w, y + 66.0, button_w - 4.0, 32.0),
-                    label,
-                    action,
-                    i == 1 || (i == 3 && self.lyrics_visible),
-                    None,
-                );
-            }
-            let timeline = Rect::new(25.0, y + 105.0, w - 50.0, 22.0);
-            let duration = track.duration_ms;
-            let position = if let Some(preview) = self.seek_preview {
-                (preview * duration as f32).round() as u64
-            } else {
-                track.position()
-            };
-            let ratio = if let Some(preview) = self.seek_preview {
-                preview.clamp(0.0, 1.0)
-            } else if duration > 0 {
-                (position as f32 / duration as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let tl_hover = if duration > 0 {
-                self.hover_weight(timeline)
-            } else {
-                0.0
-            };
-            let bar_h = 5.0 + 1.8 * tl_hover;
-            let bar_y = timeline.y + 11.5 - bar_h / 2.0;
-            c.rounded(
-                Rect::new(timeline.x, bar_y, timeline.w, bar_h),
-                bar_h / 2.0,
-                with_alpha(t.muted, 82),
-                None,
-            );
-            if ratio > 0.0 {
-                c.rounded(
-                    Rect::new(
-                        timeline.x,
-                        bar_y,
-                        (timeline.w * ratio).max(2.0),
-                        bar_h,
-                    ),
-                    bar_h / 2.0,
-                    t.accent,
-                    None,
-                );
-            }
-            if duration > 0 && (tl_hover > 0.05 || self.seek_preview.is_some()) {
-                let knob = 8.0 + 3.0 * tl_hover.max(if self.seek_preview.is_some() { 1.0 } else { 0.0 });
-                let kx = (timeline.x + timeline.w * ratio - knob / 2.0)
-                    .clamp(timeline.x, timeline.x + timeline.w - knob);
-                c.circle(kx, timeline.y + 11.5 - knob / 2.0, knob, t.text);
-            }
-            if duration > 0 {
-                hits.push(Hit {
-                    rect: timeline,
-                    action: Action::Seek(timeline),
-                });
-            }
-            c.text(
-                &media_time(position),
-                Rect::new(24.0, y + 124.0, 90.0, 20.0),
-                11.5,
-                t.muted,
-                false,
-                false,
-            );
-            c.text(
-                if available { &track.app } else { "Media" },
-                Rect::new(114.0, y + 124.0, w - 228.0, 20.0),
-                11.5,
-                t.muted,
-                false,
-                true,
-            );
-            c.text(
-                &if duration > 0 {
-                    media_time(duration)
-                } else {
-                    "–:––".into()
-                },
-                Rect::new(w - 94.0, y + 124.0, 72.0, 20.0),
-                11.5,
-                t.muted,
-                false,
-                true,
-            );
-            y += 158.0;
+            self.player(c, t, w, y, hits);
+            y += 160.0;
         }
         if self.settings.audio {
-            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 81.0));
-            let volume = self.data.audio.volume.unwrap_or(0);
+            self.volume(c, t, w, y, hits);
+        }
+    }
+
+    fn player(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        let card = Rect::new(10.0, y, w - 20.0, 152.0);
+        Self::card(c, t, card);
+        c.backdrop(card, 16.0, with_alpha(t.card, 168));
+
+        let track = &self.data.media;
+        let available = !track.title.is_empty();
+        c.cover(
+            Rect::new(24.0, y + 13.0, 90.0, 90.0),
+            9.0,
+            with_alpha(t.text, 24),
+            t.muted,
+        );
+        c.text(
+            if available {
+                &track.title
+            } else {
+                "No media playing"
+            },
+            Rect::new(126.0, y + 13.0, w - 150.0, 27.0),
+            17.5,
+            t.text,
+            true,
+            false,
+        );
+        let artist = if available {
+            track.artist.as_str()
+        } else {
+            "Open a music app"
+        };
+        let app = if available { track.app.as_str() } else { "" };
+        let spotify = app == "Spotify";
+        let app_w = if app.is_empty() {
+            0.0
+        } else {
+            (c.measure(app, 12.0, false) + if spotify { 18.0 } else { 0.0 })
+                .min((w - 144.0) * 0.5)
+        };
+        let max_artist = (w - 144.0 - app_w - 13.0).max(40.0);
+        let artist_w = (c.measure(artist, 13.0, false) + 6.0).min(max_artist);
+        c.text(
+            artist,
+            Rect::new(126.0, y + 40.0, artist_w, 21.0),
+            13.0,
+            t.muted,
+            false,
+            false,
+        );
+        if !app.is_empty() {
+            let mut x = 126.0 + artist_w + 7.0;
+            if spotify {
+                c.spotify(x, y + 44.0, 13.0, t.muted, t.card);
+                x += 18.0;
+            }
             c.text(
-                &format!("Volume {volume}%"),
-                Rect::new(22.0, y + 5.0, 112.0, 29.0),
-                13.5,
+                app,
+                Rect::new(x - 2.0, y + 40.0, (w - 18.0 - x).max(0.0), 21.0),
+                12.0,
+                t.muted,
+                false,
+                false,
+            );
+        }
+
+        let center = y + 84.0;
+        for (x, forward, command) in [
+            (140.0, false, Command::Previous),
+            (220.0, true, Command::Next),
+        ] {
+            let rect = Rect::new(x - 15.0, center - 15.0, 30.0, 30.0);
+            let hover = self.hover_weight(rect);
+            if hover > 0.02 {
+                c.circle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    with_alpha(t.text, (28.0 * hover).round() as u32),
+                );
+            }
+            c.skip(x, center, forward, t.text);
+            hits.push(Hit {
+                rect,
+                action: Action::Command(command),
+            });
+        }
+        let play = Rect::new(162.0, center - 18.0, 36.0, 36.0);
+        let grow = 1.5 * self.hover_weight(play);
+        c.circle(
+            play.x - grow,
+            play.y - grow,
+            play.w + grow * 2.0,
+            t.text,
+        );
+        if track.playing {
+            for x in [175.0, 181.5] {
+                c.rounded(Rect::new(x, center - 7.0, 3.5, 14.0), 1.2, t.background, None);
+            }
+        } else {
+            c.triangle(
+                [
+                    (176.0, center - 7.5),
+                    (188.0, center),
+                    (176.0, center + 7.5),
+                ],
+                t.background,
+            );
+        }
+        hits.push(Hit {
+            rect: play,
+            action: Action::Command(Command::PlayPause),
+        });
+
+        if self.settings.lyrics_enabled {
+            let rect = Rect::new(w - 92.0, center - 13.5, 68.0, 27.0);
+            self.pill(c, t, rect, self.lyrics_visible);
+            c.icon(
+                '\u{e720}',
+                Rect::new(rect.x + 9.0, rect.y, 16.0, rect.h),
+                13.0,
+                t.text,
+            );
+            c.text(
+                "Lyrics",
+                Rect::new(rect.x + 24.0, rect.y, 40.0, rect.h),
+                12.5,
                 t.text,
                 true,
-                false,
-            );
-            let output = if self.data.audio.output.name.is_empty() {
-                "Output device"
-            } else {
-                &self.data.audio.output.name
-            };
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(131.0, y + 6.0, w - 155.0, 28.0),
-                &format!("{output} ›"),
-                Action::Page(Page::Outputs),
-                false,
-                Some(t.muted),
-            );
-            let slider = Rect::new(25.0, y + 39.0, w - 125.0, 30.0);
-            let sl_hover = self.hover_weight(slider);
-            c.rounded(
-                Rect::new(slider.x, slider.y + 10.0, slider.w, 9.0),
-                4.5,
-                with_alpha(t.muted, 82),
-                None,
-            );
-            c.rounded(
-                Rect::new(
-                    slider.x,
-                    slider.y + 10.0,
-                    (slider.w * volume as f32 / 100.0).max(2.0),
-                    9.0,
-                ),
-                4.5,
-                t.accent,
-                None,
-            );
-            let knob = 15.0 + 2.5 * sl_hover;
-            c.circle(
-                slider.x + (slider.w - knob) * volume as f32 / 100.0,
-                slider.y + 14.5 - knob / 2.0,
-                knob,
-                t.text,
+                true,
             );
             hits.push(Hit {
-                rect: slider,
-                action: Action::Volume(slider),
+                rect,
+                action: Action::ToggleLyrics,
             });
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(w - 91.0, y + 38.0, 67.0, 32.0),
-                if self.data.audio.muted {
-                    "Unmute"
-                } else {
-                    "Mute"
-                },
-                Action::Command(Command::ToggleMute),
-                self.data.audio.muted,
+        }
+
+        let timeline = Rect::new(24.0, y + 107.0, w - 48.0, 22.0);
+        let duration = track.duration_ms;
+        let position = if let Some(preview) = self.seek_preview {
+            (preview * duration as f32).round() as u64
+        } else {
+            track.position()
+        };
+        let ratio = if let Some(preview) = self.seek_preview {
+            preview.clamp(0.0, 1.0)
+        } else if duration > 0 {
+            (position as f32 / duration as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hover = if self.seek_preview.is_some() {
+            1.0
+        } else if duration > 0 {
+            self.hover_weight(timeline)
+        } else {
+            0.0
+        };
+        Self::slider(c, t, timeline, ratio, hover, duration > 0);
+        if duration > 0 {
+            hits.push(Hit {
+                rect: timeline,
+                action: Action::Seek(timeline),
+            });
+        }
+        c.text(
+            &media_time(position),
+            Rect::new(21.0, y + 124.0, 70.0, 18.0),
+            10.5,
+            t.muted,
+            false,
+            false,
+        );
+        let total = if duration > 0 {
+            media_time(duration)
+        } else {
+            "–:––".into()
+        };
+        let total_w = c.measure(&total, 10.5, false);
+        c.text_left(
+            &total,
+            w - 24.0 - total_w,
+            y + 124.0,
+            18.0,
+            10.5,
+            t.muted,
+            false,
+        );
+    }
+
+    fn slider(c: &Canvas, t: Theme, r: Rect, ratio: f32, hover: f32, knob: bool) {
+        let middle = r.y + r.h / 2.0;
+        let bar = 3.6 + 1.2 * hover;
+        c.rounded(
+            Rect::new(r.x, middle - bar / 2.0, r.w, bar),
+            bar / 2.0,
+            with_alpha(t.text, 46),
+            None,
+        );
+        if ratio > 0.0 {
+            c.rounded(
+                Rect::new(r.x, middle - bar / 2.0, (r.w * ratio).max(bar), bar),
+                bar / 2.0,
+                t.text,
                 None,
             );
         }
+        if knob {
+            let size = 11.0 + 2.0 * hover;
+            let x = r.x + (r.w - size) * ratio;
+            c.circle(x - 1.5, middle - size / 2.0 - 1.5, size + 3.0, with_alpha(t.text, 60));
+            c.circle(x, middle - size / 2.0, size, t.text);
+        }
+    }
+
+    fn volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        Self::card(c, t, Rect::new(10.0, y, w - 20.0, 80.0));
+        let volume = self.data.audio.volume.unwrap_or(0);
+        c.text(
+            &format!("Volume {volume}%"),
+            Rect::new(21.0, y + 9.0, 104.0, 27.0),
+            13.5,
+            t.text,
+            true,
+            false,
+        );
+        let output = if self.data.audio.output.name.is_empty() {
+            "Output device"
+        } else {
+            &self.data.audio.output.name
+        };
+        let picker = Rect::new(126.0, y + 10.0, w - 150.0, 25.0);
+        self.pill(c, t, picker, false);
+        c.headphones(picker.x + 10.0, picker.y + 5.0, t.text);
+        // Shrink long device names a little before falling back to an ellipsis.
+        let name_w = picker.w - 51.0;
+        let size = (11.5 * name_w / (c.measure(output, 11.5, false) + 5.0)).clamp(10.0, 11.5);
+        c.text(
+            output,
+            Rect::new(picker.x + 30.0, picker.y, name_w, picker.h),
+            size,
+            t.text,
+            false,
+            false,
+        );
+        c.icon(
+            '\u{e70d}',
+            Rect::new(picker.x + picker.w - 22.0, picker.y, 14.0, picker.h),
+            9.0,
+            t.text,
+        );
+        hits.push(Hit {
+            rect: picker,
+            action: Action::Page(Page::Outputs),
+        });
+
+        let row = y + 55.0;
+        c.icon(
+            '\u{e767}',
+            Rect::new(23.0, row - 11.0, 22.0, 22.0),
+            15.0,
+            t.text,
+        );
+        let slider = Rect::new(52.0, row - 15.0, w - 120.0, 30.0);
+        Self::slider(
+            c,
+            t,
+            slider,
+            volume as f32 / 100.0,
+            self.hover_weight(slider),
+            true,
+        );
+        hits.push(Hit {
+            rect: slider,
+            action: Action::Volume(slider),
+        });
+        let mute = Rect::new(w - 54.0, row - 15.0, 30.0, 30.0);
+        self.pill(c, t, mute, self.data.audio.muted);
+        c.icon(
+            '\u{e74f}',
+            mute,
+            13.0,
+            if self.data.audio.muted {
+                t.danger
+            } else {
+                t.text
+            },
+        );
+        hits.push(Hit {
+            rect: mute,
+            action: Action::Command(Command::ToggleMute),
+        });
     }
 
     fn lyric_panel(&self, c: &Canvas, t: Theme, r: Rect, hits: &mut Vec<Hit>) {
@@ -1130,7 +1198,7 @@ impl View<'_> {
         }
         for (row, n) in notices.iter().skip(page * 3).take(3).enumerate() {
             let y = Self::HEADER + row as f32 * 76.0;
-            let rect = Rect::new(12.0, y, w - 24.0, 69.0);
+            let rect = Rect::new(10.0, y, w - 20.0, 69.0);
             self.hover_card(c, t, rect);
             c.app_icon(
                 &format!("notification:{}", n.app_id),
@@ -1219,7 +1287,7 @@ impl View<'_> {
     fn tools(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
         let mut y = Self::HEADER;
         if self.settings.timer {
-            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 76.0));
+            Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
             c.text(
                 "Countdown",
                 Rect::new(24.0, y + 4.0, 125.0, 23.0),
@@ -1267,7 +1335,7 @@ impl View<'_> {
                     c,
                     t,
                     hits,
-                    Rect::new(left, y + 24.0, 73.0, 35.0),
+                    Rect::new(left, y + 24.0, 77.0, 35.0),
                     "5 min",
                     Action::TimerStart(5),
                     false,
@@ -1277,7 +1345,7 @@ impl View<'_> {
                     c,
                     t,
                     hits,
-                    Rect::new(left + 77.0, y + 24.0, 74.0, 35.0),
+                    Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
                     &format!("{} min", self.settings.timer_minutes),
                     Action::TimerStart(self.settings.timer_minutes),
                     true,
@@ -1285,7 +1353,7 @@ impl View<'_> {
                 );
             }
             y += 82.0;
-            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 76.0));
+            Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
             c.text(
                 "Stopwatch",
                 Rect::new(24.0, y + 4.0, 125.0, 23.0),
@@ -1330,8 +1398,8 @@ impl View<'_> {
         }
         let count = self.settings.bluetooth as usize + self.settings.downloads as usize;
         if count > 0 {
-            let bw = (w - 24.0 - if count == 2 { 6.0 } else { 0.0 }) / count as f32;
-            let mut x = 12.0;
+            let bw = (w - 20.0 - if count == 2 { 6.0 } else { 0.0 }) / count as f32;
+            let mut x = 10.0;
             if self.settings.bluetooth {
                 let rect = Rect::new(x, y, bw, 65.0);
                 self.hover_card(c, t, rect);
@@ -1344,7 +1412,7 @@ impl View<'_> {
                     false,
                 );
                 if let Some(device) = self.headset() {
-                    device_icon(c, device, x + 11.0, y + 35.0, t);
+                    device_icon(c, device, x + 11.0, y + 35.0, t.accent);
                     c.text(
                         &format!("{}% · {}", device.percent, device.name),
                         Rect::new(x + 31.0, y + 27.0, bw - 40.0, 30.0),
@@ -1404,7 +1472,7 @@ impl View<'_> {
                 c,
                 t,
                 hits,
-                Rect::new(12.0, y, w - 24.0, 36.0),
+                Rect::new(10.0, y, w - 20.0, 36.0),
                 "Performance overlay    Ctrl + *",
                 Action::GameToggle,
                 false,
@@ -1417,9 +1485,9 @@ impl View<'_> {
         let count = self.settings.pinned.len() + 1;
         let pages = count.div_ceil(6);
         let page = self.index.min(pages.saturating_sub(1));
-        let bw = (w - 30.0) / 2.0;
+        let bw = (w - 26.0) / 2.0;
         for (row, index) in (page * 6..(page * 6 + 6).min(count)).enumerate() {
-            let x = 12.0 + (row % 2) as f32 * (bw + 6.0);
+            let x = 10.0 + (row % 2) as f32 * (bw + 6.0);
             let y = Self::HEADER + (row / 2) as f32 * 62.0;
             let rect = Rect::new(x, y, bw, 55.0);
             self.hover_card(c, t, rect);
@@ -1488,7 +1556,7 @@ impl View<'_> {
         if self.data.calls.is_empty() {
             c.text(
                 "No active call",
-                Rect::new(12.0, 112.0, w - 24.0, 50.0),
+                Rect::new(10.0, 112.0, w - 20.0, 50.0),
                 17.0,
                 t.muted,
                 true,
@@ -1498,7 +1566,7 @@ impl View<'_> {
         }
         let index = self.index.min(self.data.calls.len() - 1);
         let call = &self.data.calls[index];
-        Self::card(c, t, Rect::new(12.0, Self::HEADER, w - 24.0, 115.0));
+        Self::card(c, t, Rect::new(10.0, Self::HEADER, w - 20.0, 115.0));
         c.caller(Rect::new(23.0, 105.0, 54.0, 54.0), t.border, t.positive);
         c.text(
             &call.app,
@@ -1584,7 +1652,7 @@ impl View<'_> {
                 c,
                 t,
                 hits,
-                Rect::new(12.0, Self::HEADER + row as f32 * 45.0, w - 24.0, 39.0),
+                Rect::new(10.0, Self::HEADER + row as f32 * 45.0, w - 20.0, 39.0),
                 &device.name,
                 Action::Command(Command::Output(device.id.clone())),
                 device.id == self.data.audio.output.id,
@@ -1594,7 +1662,7 @@ impl View<'_> {
         if devices.is_empty() {
             c.text(
                 "No output devices",
-                Rect::new(12.0, Self::HEADER, w - 24.0, 45.0),
+                Rect::new(10.0, Self::HEADER, w - 20.0, 45.0),
                 14.0,
                 t.muted,
                 false,
@@ -1606,7 +1674,7 @@ impl View<'_> {
             c,
             t,
             hits,
-            Rect::new(12.0, y, w - 24.0, 33.0),
+            Rect::new(10.0, y, w - 20.0, 33.0),
             "Open Sound Settings",
             Action::Launch("ms-settings:sound".into()),
             false,
@@ -1629,7 +1697,7 @@ impl View<'_> {
         );
         for (row, device) in devices.iter().skip(page * 4).take(4).enumerate() {
             let y = Self::HEADER + 25.0 + row as f32 * 45.0;
-            let rect = Rect::new(12.0, y, w - 24.0, 39.0);
+            let rect = Rect::new(10.0, y, w - 20.0, 39.0);
             let selected = device
                 .name
                 .eq_ignore_ascii_case(&self.settings.preferred_battery_device);
@@ -1638,7 +1706,7 @@ impl View<'_> {
             } else {
                 Self::card(c, t, rect);
             }
-            device_icon(c, device, 22.0, y + 12.0, t);
+            device_icon(c, device, 22.0, y + 12.0, t.accent);
             c.text(
                 &format!("{}{}", if selected { "✓ " } else { "" }, device.name),
                 Rect::new(48.0, y + 2.0, w - 135.0, 35.0),
@@ -1676,7 +1744,7 @@ impl View<'_> {
             c,
             t,
             hits,
-            Rect::new(12.0, y, w - 24.0, 33.0),
+            Rect::new(10.0, y, w - 20.0, 33.0),
             "Bluetooth devices",
             Action::Launch("ms-settings:bluetooth".into()),
             false,
@@ -1691,7 +1759,7 @@ impl View<'_> {
         let page = self.index.min(pages.saturating_sub(1));
         for (row, file) in files.iter().skip(page * 4).take(4).enumerate() {
             let y = Self::HEADER + row as f32 * 45.0;
-            Self::card(c, t, Rect::new(12.0, y, w - 24.0, 39.0));
+            Self::card(c, t, Rect::new(10.0, y, w - 20.0, 39.0));
             c.text(
                 &file.name,
                 Rect::new(21.0, y + 3.0, w - 111.0, 33.0),
@@ -1712,7 +1780,7 @@ impl View<'_> {
         if files.is_empty() {
             c.text(
                 "No active downloads",
-                Rect::new(12.0, Self::HEADER, w - 24.0, 45.0),
+                Rect::new(10.0, Self::HEADER, w - 20.0, 45.0),
                 15.0,
                 t.muted,
                 false,
@@ -1724,7 +1792,7 @@ impl View<'_> {
             c,
             t,
             hits,
-            Rect::new(12.0, y, w - 24.0, 33.0),
+            Rect::new(10.0, y, w - 20.0, 33.0),
             "Open Downloads folder",
             Action::OpenDownloads,
             false,
@@ -1875,15 +1943,15 @@ impl View<'_> {
 fn with_alpha(color: u32, alpha: u32) -> u32 {
     (color & 0x00ffffff) | (alpha.min(255) << 24)
 }
-fn device_icon(c: &Canvas, device: &DeviceBattery, x: f32, y: f32, t: Theme) {
+fn device_icon(c: &Canvas, device: &DeviceBattery, x: f32, y: f32, color: u32) {
     if device.audio_device {
-        c.headphones(x, y, t.accent);
+        c.headphones(x, y, color);
     } else {
         c.text(
             "BT",
             Rect::new(x, y - 3.0, 21.0, 20.0),
             11.0,
-            t.accent,
+            color,
             true,
             true,
         );

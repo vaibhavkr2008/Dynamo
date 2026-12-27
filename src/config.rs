@@ -214,7 +214,7 @@ impl Theme {
                 )
             }
             _ => (
-                0xff000000, 0xff151515, 0xff292929, 0xfff5f5f5, 0xff9e9e9e, 0xffeeeeee,
+                0xf8141619, 0xff202226, 0xff34363b, 0xfff5f5f5, 0xffa3a5aa, 0xffeeeeee,
             ),
         };
         let gradient = match settings.theme.as_str() {
