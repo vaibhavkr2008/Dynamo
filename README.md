@@ -7,7 +7,7 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)
 ![Language](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.3.9-8A2BE2)
+![Version](https://img.shields.io/badge/version-0.4.0-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
 [**Download Island.exe**](Island.exe) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
@@ -51,7 +51,7 @@ A dark, tabbed window with a live preview of the island. Preferences are saved t
 
 | Category | Options |
 | --- | --- |
-| **Themes** | OLED, animated Shorekeeper and Red Rose gradients, ornate Genshin, resonant WuWa and pirate One Piece styles, custom color pickers |
+| **Themes** | OLED, resonant Shorekeeper, ornate Red Rose, ornate Genshin and pirate One Piece styles, custom color pickers |
 | **Motion** | Spring, smooth, or crisp styles, plus animation speed |
 | **Scale** | UI and text size |
 | **Opacity** | Idle opacity (100% turns dimming off) |

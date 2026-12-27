@@ -265,7 +265,7 @@ impl View<'_> {
 
     pub fn draw(&self, c: &Canvas, w: f32, h: f32, interactive: bool) -> Vec<Hit> {
         let t = Theme::from_settings(self.settings);
-        c.set_ornate(t.ornate);
+        c.set_ornate(t.ornate || t.rose);
         let progress = self.expand_progress.clamp(0.0, 1.0);
         c.set_moving((0.001..0.995).contains(&progress) || self.page_fade < 0.999);
         let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
@@ -274,7 +274,13 @@ impl View<'_> {
             27.0
         };
         let compact_radius = (h / 2.0).min(22.0);
-        let target_radius = if t.pirate { 15.0 } else { target_radius };
+        let target_radius = if t.pirate {
+            15.0
+        } else if t.rose {
+            20.0
+        } else {
+            target_radius
+        };
         let radius = compact_radius + (target_radius - compact_radius) * smoothstep(0.0, 0.45, progress);
         let r = Rect::new(0.8, 0.8, w - 1.6, h - 1.6);
         if let Some(gradient) = t.gradient {
@@ -298,6 +304,16 @@ impl View<'_> {
             c.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), radius, 0, Some(0xff9a7a42));
             c.rounded(Rect::new(7.0, 7.0, w - 14.0, h - 14.0), radius - 5.0, 0, Some(0xff8a6a38));
             brackets(c, Rect::new(2.0, 2.0, w - 4.0, h - 4.0), t.accent);
+            });
+        }
+        if t.rose && progress > 0.4 {
+            c.with_alpha(smoothstep(0.4, 0.9, progress), || {
+                c.rounded(Rect::new(4.5, 4.5, w - 9.0, h - 9.0), radius - 4.0, 0, Some(with_alpha(SILVER, 110)));
+                for (x, sx) in [(3.0, 1.0), (w - 3.0, -1.0)] {
+                    for (y, sy) in [(3.0, 1.0), (h - 3.0, -1.0)] {
+                        flourish(c, x, y, sx, sy);
+                    }
+                }
             });
         }
         let mut hits = Vec::new();
@@ -570,6 +586,10 @@ impl View<'_> {
             c.circle(8.0, 13.5, 21.0, with_alpha(lamp, 30));
             c.circle(12.0, 17.5, 13.0, with_alpha(lamp, 70));
             c.circle(14.0, 19.5, 9.0, lamp);
+        } else if t.rose {
+            let lamp = if self.data.calls.is_empty() { t.accent } else { t.positive };
+            c.circle(9.0, 14.5, 19.0, with_alpha(lamp, 45));
+            c.circle(13.5, 19.0, 10.0, lamp);
         } else if t.pirate && self.data.calls.is_empty() {
             skull(c, 18.0, 23.0, 8.0, t.text, t.background);
         } else {
@@ -630,6 +650,7 @@ impl View<'_> {
             c.circle(gear.x - 3.0, gear.y - 3.0, 33.0, with_alpha(t.accent, 22));
             c.ring(gx, gy, 16.0, 16.0, 0.0, 0.8, with_alpha(t.accent, 90));
             c.ring(gx, gy, 13.0, 13.0, 0.0, 1.0, with_alpha(t.accent, 190));
+            sparkle(c, gx + 12.0, gy - 11.0, 2.5, t.accent);
         }
         if t.pirate {
             compass(c, gear.x + 13.5, gear.y + 13.5, 16.0, t.accent);
@@ -669,16 +690,25 @@ impl View<'_> {
             let middle = indicator.y + indicator.h / 2.0;
             laurel(c, indicator.x + 13.0, middle, 1.0, t.card);
             laurel(c, indicator.x + indicator.w - 13.0, middle, -1.0, t.card);
+        } else if t.rose {
+            c.rounded(indicator, 15.5, 0xff5c1524, Some(SILVER));
+            c.rounded(Rect::new(indicator.x + 2.0, indicator.y + 2.0, indicator.w - 4.0, indicator.h * 0.45), 8.0, 0x14ffffff, None);
+            let (rx, ry) = (indicator.x + indicator.w - 7.0, indicator.y + indicator.h - 4.0);
+            leaf(c, rx - 3.0, ry + 1.0, 2.7, 9.0, SILVER);
+            leaf(c, rx + 2.0, ry - 3.0, -0.5, 8.0, SILVER);
+            rose(c, rx, ry, 5.5, 0xffb9b0b4, 0xff5a5256);
         } else if t.pirate {
             banner(c, indicator, t.accent);
         } else if t.wave {
             glow(c, indicator, 10.0, t.accent);
             c.rounded(indicator, 10.0, 0xff174356, Some(t.accent));
-            // A single swirl on the left.
+            // Swirls on the left, a butterfly breaking out on the right.
             let (l, bottom) = (indicator.x, indicator.y + indicator.h);
             let trail = with_alpha(t.accent, 120);
             c.arc(l - 2.0, bottom - 15.0, 16.0, 25.0, 70.0, 0.9, trail);
             c.arc(l + 3.0, bottom - 11.0, 8.0, 0.0, 110.0, 0.8, trail);
+            sparkle(c, l + 9.0, indicator.y + 8.0, 2.6, t.text);
+            butterfly(c, l + indicator.w - 13.0, indicator.y + 13.0, 11.0, t.accent);
         } else {
             c.rounded(
                 indicator,
@@ -717,6 +747,8 @@ impl View<'_> {
                 let badge = Rect::new(x + label_w + 6.0, rect.y + 7.0, badge_w, 17.0);
                 let (fill, ink) = if t.ornate {
                     (0xfff0c470, t.background)
+                } else if t.rose {
+                    (0xff9d1f36, t.text)
                 } else if t.pirate {
                     (0xff9c2f2a, t.text)
                 } else if t.wave {
@@ -820,6 +852,10 @@ impl View<'_> {
     }
 
     fn player(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        if t.rose {
+            self.rose_player(c, t, w, y, hits);
+            return;
+        }
         if t.wave {
             self.wave_player(c, t, w, y, hits);
             return;
@@ -1058,6 +1094,20 @@ impl View<'_> {
         if t.pirate {
             let groove = Rect::new(r.x - 1.0, middle - 4.5, r.w + 2.0, 9.0);
             c.rounded(groove, 4.5, 0xff101a27, Some(0xff8a6a32));
+        }
+        if t.rose {
+            c.rounded(Rect::new(r.x, middle - 3.0, r.w, 6.0), 3.0, 0xff0c0608, Some(with_alpha(SILVER, 150)));
+            if ratio > 0.0 {
+                c.rounded(Rect::new(r.x + 1.0, middle - 2.0, ((r.w - 2.0) * ratio).max(4.0), 4.0), 2.0, t.accent, None);
+            }
+            if knob {
+                let x = r.x + 6.0 + (r.w - 12.0) * ratio;
+                let radius = 6.0 + hover;
+                c.circle(x - radius, middle - radius, radius * 2.0, 0xffc9c2c6);
+                c.circle(x - radius + 1.8, middle - radius + 1.8, radius * 2.0 - 3.6, 0xffb3263e);
+                c.circle(x - 2.6, middle - 3.2, 3.0, 0xb0ffd6dd);
+            }
+            return;
         }
         if t.wave {
             Self::crystal_slider(c, t, r, ratio, hover, knob);
@@ -1374,9 +1424,15 @@ impl View<'_> {
                 let d = 190.0 - i as f32 * 18.0;
                 c.circle(w - 110.0 - d / 2.0, y + 20.0 - d / 2.0, d, 0x075a7ce0);
             }
-            // Kept faint and in the empty corner so it never competes with the title.
-            c.with_alpha(0.14, || constellation(c, w - 88.0, y + 4.0, t.accent));
+            constellation(c, w - 168.0, y + 4.0, t.accent);
+            constellation(c, w - 104.0, y + 22.0, VIOLET);
+            for i in 0..34 {
+                let x = 22.0 + ((i * 89) % 367) as f32 * (w - 44.0) / 367.0;
+                let sy = y + 8.0 + ((i * 53) % 71) as f32;
+                c.circle(x, sy, if i % 5 == 0 { 1.8 } else { 1.0 }, with_alpha(t.text, 70));
+            }
         });
+        filigree(c, card, with_alpha(t.accent, 130));
 
         let track = &self.data.media;
         let available = !track.title.is_empty();
@@ -1388,9 +1444,19 @@ impl View<'_> {
         c.cover(Rect::new(cx - 36.0, cy - 36.0, 72.0, 72.0), 36.0, 0xff23395a, t.muted);
         c.ring(cx, cy, 38.0, 38.0, 0.0, 1.8, t.accent);
         c.ring(cx, cy, 43.0, 43.0, 0.0, 0.7, with_alpha(t.accent, 100));
+        c.ring(cx, cy, 51.0, 22.0, -30.0, 1.2, with_alpha(t.accent, 200));
+        c.ring(cx, cy, 50.0, 27.0, 32.0, 0.7, with_alpha(VIOLET, 170));
+        butterfly(c, 28.0, y + 21.0, 10.0, t.accent);
+        butterfly(c, 111.0, y + 92.0, 8.0, VIOLET);
+        for (dx, dy, size) in [(33.0, -36.0, 5.0), (-40.0, 30.0, 3.5), (48.0, 4.0, 3.0), (-26.0, 44.0, 2.5)] {
+            sparkle(c, cx + dx, cy + dy, size, t.text);
+        }
+        butterfly(c, w - 43.0, y + 33.0, 20.0, t.accent);
+        sparkle(c, w - 20.0, y + 54.0, 3.0, t.text);
+
         c.text(
             if available { &track.title } else { "No media playing" },
-            Rect::new(128.0, y + 12.0, w - 150.0, 30.0),
+            Rect::new(128.0, y + 12.0, w - 196.0, 30.0),
             19.0,
             t.text,
             true,
@@ -1403,7 +1469,7 @@ impl View<'_> {
         }
         c.text(
             if available { &track.artist } else { "Open a music app" },
-            Rect::new(x - 2.0, y + 41.0, w - 20.0 - x, 21.0),
+            Rect::new(x - 2.0, y + 41.0, w - 68.0 - x, 21.0),
             13.0,
             t.muted,
             false,
@@ -1464,6 +1530,12 @@ impl View<'_> {
             }
             self.glass(c, t, rect, 7.0, t.accent);
             c.text("Lyrics", rect, 12.5, t.text, true, true);
+            butterfly(c, rect.x + rect.w - 7.0, rect.y + 3.0, 6.5, t.accent);
+            for i in 0..9 {
+                let x = rect.x + rect.w - 30.0 + i as f32 * 2.6;
+                let h = 1.0 + ((i * 5) % 4) as f32;
+                c.line(x, rect.y + 24.5 - h / 2.0, x, rect.y + 24.5 + h / 2.0, 0.7, with_alpha(t.accent, 150));
+            }
             hits.push(Hit {
                 rect,
                 action: Action::ToggleLyrics,
@@ -1481,9 +1553,13 @@ impl View<'_> {
             None if duration > 0 => (position as f32 / duration as f32).clamp(0.0, 1.0),
             None => 0.0,
         };
+        waveform(c, timeline, t.accent);
         let hover = if duration > 0 { self.hover_weight(timeline) } else { 0.0 };
-        Self::crystal_slider(c, t, timeline, ratio, hover, duration > 0);
+        // A slimmer track than the volume bar, so the trace shows around it.
+        let y_mid = timeline.y + timeline.h / 2.0;
+        c.rounded(Rect::new(timeline.x, y_mid - 1.5, timeline.w, 3.0), 1.5, with_alpha(t.text, 40), None);
         if duration > 0 {
+            Self::crystal_slider(c, t, Rect::new(timeline.x, timeline.y, timeline.w, timeline.h), ratio, hover, true);
             hits.push(Hit {
                 rect: timeline,
                 action: Action::Seek(timeline),
@@ -1499,9 +1575,10 @@ impl View<'_> {
     fn wave_volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
         c.rounded(Rect::new(10.0, y, w - 20.0, 80.0), 12.0, 0xff142038, Some(with_alpha(t.border, 200)));
         let volume = self.data.audio.volume.unwrap_or(0);
+        wave_bars(c, 23.0, y + 22.5, t.accent);
         c.text(
             &format!("Volume {volume}%"),
-            Rect::new(23.0, y + 9.0, 112.0, 27.0),
+            Rect::new(42.0, y + 9.0, 100.0, 27.0),
             13.5,
             t.text,
             true,
@@ -1514,6 +1591,12 @@ impl View<'_> {
         };
         let picker = Rect::new(142.0, y + 10.0, w - 160.0, 25.0);
         self.glass(c, t, picker, 12.5, t.accent);
+        for (from, to) in [(14.0, 44.0), (picker.w - 50.0, picker.w - 16.0)] {
+            c.line(picker.x + from, picker.y - 2.0, picker.x + to, picker.y - 2.0, 0.8, with_alpha(t.accent, 150));
+        }
+        for x in [picker.x + 5.0, picker.x + picker.w - 5.0] {
+            sparkle(c, x, picker.y + picker.h / 2.0, 3.0, t.accent);
+        }
         let name_w = picker.w - 34.0;
         let size = (12.0 * name_w / (c.measure(output, 12.0, false) + 6.0)).clamp(10.0, 12.0);
         c.text(output, Rect::new(picker.x + 11.0, picker.y, name_w, picker.h), size, t.text, false, true);
@@ -1526,12 +1609,7 @@ impl View<'_> {
         let row = y + 56.0;
         c.icon('\u{e767}', Rect::new(21.0, row - 11.0, 22.0, 22.0), 15.0, t.text);
         let slider = Rect::new(52.0, row - 15.0, w - 162.0, 30.0);
-        let level = volume as f32 / 100.0;
-        let hover = self.hover_weight(slider);
-        Self::crystal_slider(c, t, slider, level, hover, false);
-        let dot = 11.0 + 2.0 * hover;
-        let at = slider.x + 6.0 + (slider.w - 12.0) * level;
-        c.circle(at - dot / 2.0, row - dot / 2.0, dot, t.accent);
+        Self::crystal_slider(c, t, slider, volume as f32 / 100.0, self.hover_weight(slider), true);
         hits.push(Hit {
             rect: slider,
             action: Action::Volume(slider),
@@ -1547,7 +1625,222 @@ impl View<'_> {
         });
     }
 
+    /// Dark capsule with a silver rim, used for the rose theme's buttons.
+    fn silver(&self, c: &Canvas, rect: Rect, radius: f32, fill: u32) {
+        let hover = self.hover_weight(rect);
+        c.rounded(rect, radius, fill, Some(SILVER));
+        c.rounded(
+            Rect::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, rect.h - 4.0),
+            radius - 2.0,
+            with_alpha(0xffffffff, 8 + (30.0 * hover) as u32),
+            Some(with_alpha(SILVER, 55)),
+        );
+    }
+
+    fn rose_player(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        let card = Rect::new(10.0, y, w - 20.0, 152.0);
+        c.rounded(card, 16.0, 0xff1c1014, Some(with_alpha(t.border, 130)));
+
+        let track = &self.data.media;
+        let available = !track.title.is_empty();
+        let (cx, cy) = (69.0, y + 57.0);
+        c.cover(Rect::new(cx - 37.0, cy - 37.0, 74.0, 74.0), 37.0, 0xff2a191f, t.muted);
+        c.ring(cx, cy, 38.0, 38.0, 0.0, 1.4, SILVER);
+        wreath(c, cx, cy, 44.0);
+        rose(c, cx + 30.0, cy - 33.0, 8.5, 0xffa81f37, 0xffe0677a);
+        rose(c, cx - 31.0, cy + 32.0, 8.5, 0xffa81f37, 0xffe0677a);
+
+        c.text(
+            if available { &track.title } else { "No media playing" },
+            Rect::new(128.0, y + 12.0, w - 150.0, 30.0),
+            19.0,
+            t.text,
+            true,
+            false,
+        );
+        let mut x = 130.0;
+        if track.app == "Spotify" {
+            c.spotify(x, y + 45.0, 13.0, t.muted, 0xff1c1014);
+            x += 18.0;
+        }
+        c.text(
+            if available { &track.artist } else { "Open a music app" },
+            Rect::new(x - 2.0, y + 41.0, w - 16.0 - x, 21.0),
+            13.0,
+            t.muted,
+            false,
+            false,
+        );
+
+        let center = y + 84.0;
+        let wide = w >= 385.0;
+        let (side_w, previous_x, play_x, next_x, lyrics_w) = if wide {
+            (42.0, 129.0, 206.0, 241.0, 70.0)
+        } else {
+            (36.0, 121.0, 185.0, 213.0, 66.0)
+        };
+        for (left, forward, command) in [
+            (previous_x, false, Command::Previous),
+            (next_x, true, Command::Next),
+        ] {
+            let rect = Rect::new(left, center - 13.0, side_w, 26.0);
+            self.silver(c, rect, 13.0, 0xff201418);
+            let middle = rect.x + rect.w / 2.0;
+            let side = if forward { 1.0 } else { -1.0 };
+            for offset in [-5.0, 2.0] {
+                let at = middle + offset * side;
+                c.triangle(
+                    [(at - 3.5 * side, center - 5.0), (at + 3.5 * side, center), (at - 3.5 * side, center + 5.0)],
+                    t.text,
+                );
+            }
+            c.rounded(Rect::new(middle + 7.0 * side - 1.0, center - 5.0, 2.0, 10.0), 0.8, t.text, None);
+            hits.push(Hit {
+                rect,
+                action: Action::Command(command),
+            });
+        }
+
+        let play = Rect::new(play_x - 18.0, center - 18.0, 36.0, 36.0);
+        let grow = 1.2 * self.hover_weight(play);
+        for i in 0..16 {
+            let (sin, cos) = (i as f32 * std::f32::consts::PI / 8.0).sin_cos();
+            let reach = if i % 4 == 0 { 23.0 } else { 20.5 };
+            c.circle(play_x + cos * reach - 1.5, center + sin * reach - 1.5, 3.0, with_alpha(SILVER, 190));
+        }
+        c.ring(play_x, center, 20.0, 20.0, 0.0, 1.0, SILVER);
+        c.circle(play_x - 18.0 - grow, center - 18.0 - grow, 36.0 + grow * 2.0, 0xff8e1b31);
+        c.ring(play_x, center, 16.5 + grow, 16.5 + grow, 0.0, 1.0, with_alpha(SILVER, 160));
+        if track.playing {
+            for x in [play_x - 5.0, play_x + 1.5] {
+                c.rounded(Rect::new(x, center - 7.0, 3.5, 14.0), 1.2, t.text, None);
+            }
+        } else {
+            c.triangle(
+                [(play_x - 4.0, center - 7.0), (play_x + 8.0, center), (play_x - 4.0, center + 7.0)],
+                t.text,
+            );
+        }
+        hits.push(Hit {
+            rect: play,
+            action: Action::Command(Command::PlayPause),
+        });
+
+        if self.settings.lyrics_enabled {
+            let rect = Rect::new(w - 22.0 - lyrics_w, center - 13.0, lyrics_w, 26.0);
+            let fill = if self.lyrics_visible { 0xff4a1622 } else { 0xff201418 };
+            self.silver(c, rect, 13.0, fill);
+            leaf(c, rect.x + 14.0, center + 2.0, -0.9, 8.0, SILVER);
+            c.line(rect.x + 14.0, center + 1.0, rect.x + 10.0, center + 7.0, 1.0, SILVER);
+            rose(c, rect.x + 17.0, center - 3.0, 4.0, 0xffcfc7ca, 0xff6a6064);
+            c.text(
+                "Lyrics",
+                Rect::new(rect.x + 22.0, rect.y, rect.w - 25.0, rect.h),
+                12.5,
+                t.text,
+                true,
+                true,
+            );
+            hits.push(Hit {
+                rect,
+                action: Action::ToggleLyrics,
+            });
+        }
+
+        let timeline = Rect::new(24.0, y + 106.0, w - 48.0, 22.0);
+        let duration = track.duration_ms;
+        let position = match self.seek_preview {
+            Some(preview) => (preview * duration as f32).round() as u64,
+            None => track.position(),
+        };
+        let ratio = match self.seek_preview {
+            Some(preview) => preview.clamp(0.0, 1.0),
+            None if duration > 0 => (position as f32 / duration as f32).clamp(0.0, 1.0),
+            None => 0.0,
+        };
+        let hover = if duration > 0 { self.hover_weight(timeline) } else { 0.0 };
+        Self::slider(c, t, timeline, ratio, hover, duration > 0);
+        if duration > 0 {
+            hits.push(Hit {
+                rect: timeline,
+                action: Action::Seek(timeline),
+            });
+        }
+        let row = y + 126.0;
+        c.text(&media_time(position), Rect::new(21.0, row, 60.0, 18.0), 11.0, t.muted, false, false);
+        c.text(&track.app, Rect::new(90.0, row, w - 180.0, 18.0), 12.0, t.muted, false, true);
+        let total = if duration > 0 { media_time(duration) } else { "–:––".into() };
+        let total_w = c.measure(&total, 11.0, false);
+        c.text_left(&total, w - 24.0 - total_w, row, 18.0, 11.0, t.muted, false);
+    }
+
+    fn rose_volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        c.rounded(Rect::new(10.0, y, w - 20.0, 80.0), 16.0, 0xff1c1014, Some(with_alpha(t.border, 130)));
+        let volume = self.data.audio.volume.unwrap_or(0);
+        rose(c, 26.0, y + 22.5, 5.5, 0xffc4bcc0, 0xff5a5256);
+        for radius in [8.0, 11.0] {
+            c.arc(27.0, y + 22.5, radius, -45.0, 90.0, 1.1, SILVER);
+        }
+        c.text(
+            &format!("Volume {volume}%"),
+            Rect::new(42.0, y + 9.0, 100.0, 27.0),
+            13.5,
+            t.text,
+            true,
+            false,
+        );
+        let output = if self.data.audio.output.name.is_empty() {
+            "Output device"
+        } else {
+            &self.data.audio.output.name
+        };
+        let picker = Rect::new(144.0, y + 10.0, w - 162.0, 25.0);
+        self.silver(c, picker, 5.0, 0xff201418);
+        for (x, sx) in [(picker.x, 1.0), (picker.x + picker.w, -1.0)] {
+            for (py, sy) in [(picker.y, 1.0), (picker.y + picker.h, -1.0)] {
+                c.ring(x + sx * 2.5, py + sy * 2.5, 1.8, 1.8, 0.0, 0.8, SILVER);
+            }
+        }
+        let name_w = picker.w - 26.0;
+        let size = (12.0 * name_w / (c.measure(output, 12.0, false) + 6.0)).clamp(9.5, 12.0);
+        c.text(output, Rect::new(picker.x + 6.0, picker.y, name_w, picker.h), size, t.text, false, true);
+        c.icon('\u{e70d}', Rect::new(picker.x + picker.w - 21.0, picker.y, 13.0, picker.h), 8.5, t.text);
+        hits.push(Hit {
+            rect: picker,
+            action: Action::Page(Page::Outputs),
+        });
+
+        let row = y + 56.0;
+        c.icon('\u{e767}', Rect::new(21.0, row - 11.0, 22.0, 22.0), 15.0, t.text);
+        let slider = Rect::new(52.0, row - 15.0, w - 162.0, 30.0);
+        let level = volume as f32 / 100.0;
+        let hover = self.hover_weight(slider);
+        Self::slider(c, t, slider, level, hover, false);
+        // A silver bead rather than the gem on the seek bar.
+        let radius = 5.5 + hover;
+        let at = slider.x + 6.0 + (slider.w - 12.0) * level;
+        c.circle(at - radius, row - radius, radius * 2.0, 0xffd4ced1);
+        c.circle(at - radius * 0.5, row - radius * 0.6, radius * 0.8, 0xffffffff);
+        hits.push(Hit {
+            rect: slider,
+            action: Action::Volume(slider),
+        });
+        let mute = Rect::new(w - 96.0, row - 14.0, 72.0, 28.0);
+        let fill = if self.data.audio.muted { 0xff6a1a2a } else { 0xff201418 };
+        self.silver(c, mute, 14.0, fill);
+        c.icon('\u{e74f}', Rect::new(mute.x + 6.0, mute.y, 24.0, mute.h), 14.0, t.text);
+        c.text("Mute", Rect::new(mute.x + 29.0, mute.y, mute.w - 33.0, mute.h), 12.5, t.text, false, true);
+        hits.push(Hit {
+            rect: mute,
+            action: Action::Command(Command::ToggleMute),
+        });
+    }
+
     fn volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        if t.rose {
+            self.rose_volume(c, t, w, y, hits);
+            return;
+        }
         if t.wave {
             self.wave_volume(c, t, w, y, hits);
             return;
@@ -2952,6 +3245,67 @@ fn swell(c: &Canvas, x: f32, y: f32, width: f32, color: u32) {
     }
 }
 
+const SILVER: u32 = 0xff9b8f94;
+
+/// A rose seen from above: a bloom with curling petal edges.
+fn rose(c: &Canvas, x: f32, y: f32, r: f32, petal: u32, edge: u32) {
+    for i in 0..5 {
+        let (sin, cos) = (i as f32 * std::f32::consts::TAU / 5.0).sin_cos();
+        c.circle(x + cos * r * 0.45 - r * 0.6, y + sin * r * 0.45 - r * 0.6, r * 1.2, petal);
+    }
+    for (radius, start) in [(0.92, 20.0), (0.66, 160.0), (0.44, 290.0), (0.22, 60.0)] {
+        c.arc(x, y, r * radius, start, 210.0, (r * 0.11).max(0.7), edge);
+    }
+}
+
+/// Pointed leaf growing from (`x`, `y`) toward `angle` radians.
+fn leaf(c: &Canvas, x: f32, y: f32, angle: f32, length: f32, color: u32) {
+    let (sin, cos) = angle.sin_cos();
+    let at = |along: f32, across: f32| (x + cos * along - sin * across, y + sin * along + cos * across);
+    let wide = length * 0.28;
+    c.blob(
+        &[at(0.0, 0.0), at(length * 0.45, wide), at(length, 0.0), at(length * 0.45, -wide)],
+        color,
+        0,
+        0.0,
+    );
+}
+
+/// Thorny silver vine twisted into a circle.
+fn wreath(c: &Canvas, x: f32, y: f32, r: f32) {
+    for (phase, alpha) in [(0.0, 220), (std::f32::consts::PI, 150)] {
+        let at = |i: usize| {
+            let angle = i as f32 / 72.0 * std::f32::consts::TAU;
+            let radius = r + (angle * 7.0 + phase).sin() * 2.2;
+            (x + angle.cos() * radius, y + angle.sin() * radius)
+        };
+        for i in 0..72 {
+            let (from, to) = (at(i), at(i + 1));
+            c.line(from.0, from.1, to.0, to.1, 1.1, with_alpha(SILVER, alpha));
+        }
+    }
+    for i in 0..16 {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let turn = if i % 2 == 0 { 0.9 } else { 2.2 };
+        leaf(c, x + angle.cos() * r, y + angle.sin() * r, angle + turn, 7.0, with_alpha(SILVER, 210));
+    }
+}
+
+/// Curled silver scrollwork for one corner of the panel.
+fn flourish(c: &Canvas, x: f32, y: f32, sx: f32, sy: f32) {
+    // Kept small enough to stay in the margin around the cards.
+    let at = |dx: f32, dy: f32| (x + sx * dx * 0.62, y + sy * dy * 0.62);
+    for (dx, dy, r) in [(9.0, 9.0, 4.5), (19.0, 5.0, 2.8), (5.0, 19.0, 2.8)] {
+        let (px, py) = at(dx, dy);
+        c.ring(px, py, r, r, 0.0, 1.1, SILVER);
+        c.circle(px - 1.2, py - 1.2, 2.4, SILVER);
+    }
+    for (from, to) in [((22.0, 3.0), (34.0, 4.5)), ((3.0, 22.0), (4.5, 34.0))] {
+        let (a, b) = (at(from.0, from.1), at(to.0, to.1));
+        c.line(a.0, a.1, b.0, b.1, 1.1, SILVER);
+    }
+}
+
 const VIOLET: u32 = 0xff9d8cf5;
 
 /// A glowing butterfly, `size` being the span of one upper wing.
@@ -2986,6 +3340,26 @@ fn glow(c: &Canvas, r: Rect, radius: f32, color: u32) {
     }
 }
 
+/// Thin double-ruled corners with stars.
+fn filigree(c: &Canvas, r: Rect, color: u32) {
+    for (x, sx) in [(r.x + 5.0, 1.0), (r.x + r.w - 5.0, -1.0)] {
+        for (y, sy) in [(r.y + 5.0, 1.0), (r.y + r.h - 5.0, -1.0)] {
+            let at = |dx: f32, dy: f32| (x + sx * dx, y + sy * dy);
+            for path in [
+                [at(0.0, 26.0), at(0.0, 9.0), at(9.0, 0.0), at(34.0, 0.0)],
+                [at(3.0, 20.0), at(3.0, 11.0), at(11.0, 3.0), at(22.0, 3.0)],
+            ] {
+                for pair in path.windows(2) {
+                    c.line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, 0.8, color);
+                }
+            }
+            sparkle(c, x + sx * 2.0, y + sy * 2.0, 4.0, color);
+            let (dx, dy) = at(38.0, 0.0);
+            c.circle(dx - 1.3, dy - 1.3, 2.6, color);
+        }
+    }
+}
+
 fn blend(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = ((a >> shift & 255) as f32, (b >> shift & 255) as f32);
@@ -2998,6 +3372,21 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
 fn wave_bars(c: &Canvas, x: f32, y: f32, color: u32) {
     for (i, h) in [6.0, 12.0, 18.0, 10.0, 6.0].into_iter().enumerate() {
         c.rounded(Rect::new(x + i as f32 * 3.8, y - h / 2.0, 2.2, h), 1.1, color, None);
+    }
+}
+
+/// Decorative sound trace behind the seek bar, swelling in bursts and fading to violet.
+fn waveform(c: &Canvas, r: Rect, color: u32) {
+    let middle = r.y + r.h / 2.0;
+    let count = (r.w / 2.4) as usize;
+    for i in 0..count {
+        let at = i as f32 / count as f32;
+        let burst = |centre: f32, spread: f32| (-((at - centre) / spread).powi(2)).exp();
+        let swell = 0.12 + burst(0.22, 0.05) * 0.8 + burst(0.31, 0.07) + burst(0.68, 0.12) * 0.45;
+        let ripple = (i as f32 * 1.9).sin().abs() * 0.75 + 0.25;
+        let h = 1.0 + 19.0 * swell.min(1.0) * ripple;
+        let x = r.x + i as f32 * 2.4;
+        c.line(x, middle - h / 2.0, x, middle + h / 2.0, 0.8, with_alpha(blend(color, VIOLET, at), 140));
     }
 }
 

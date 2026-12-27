@@ -128,6 +128,10 @@ impl Settings {
     }
 
     pub fn sanitize(&mut self) {
+        // The WuWa theme took over the Shorekeeper name.
+        if self.theme == "WuWa" {
+            self.theme = "Shorekeeper".into();
+        }
         self.width = self.width.clamp(340, 560);
         self.offset = self.offset.clamp(0, 100);
         self.animation_ms = self.animation_ms.clamp(0, 1000);
@@ -194,21 +198,20 @@ pub struct Theme {
     pub wave: bool,
     /// Brass, rope and ship's-wheel trimmings.
     pub pirate: bool,
+    /// Silver filigree, thorn wreath and roses.
+    pub rose: bool,
 }
 
 impl Theme {
     pub fn from_settings(settings: &Settings) -> Self {
         let (background, card, border, text, muted, accent) = match settings.theme.as_str() {
-            "Shorekeeper" => (
-                0xff080e19, 0xff152235, 0xff304968, 0xffe6f4ff, 0xff98b8d5, 0xffa5dfff,
-            ),
             "Red Rose" => (
-                0xff13080c, 0xff29151e, 0xff542739, 0xffffeff2, 0xffc4a0ad, 0xfff28aa3,
+                0xff150c0f, 0xff1c1115, 0xff6d5c62, 0xffeee8e8, 0xffab9da1, 0xffc62f49,
             ),
             "Genshin" => (
                 0xff1b2334, 0xff2b364b, 0xff867a5c, 0xffefe6cf, 0xffc0b69d, 0xffd9c08c,
             ),
-            "WuWa" => (
+            "Shorekeeper" => (
                 0xff0a111c, 0xff14223a, 0xff3f6678, 0xffeef4ff, 0xffa5b4cc, 0xff6fe3f2,
             ),
             "One Piece" => (
@@ -236,10 +239,9 @@ impl Theme {
             ),
         };
         let gradient = match settings.theme.as_str() {
-            "Shorekeeper" => Some([0xff071227, 0xff175d83, 0xff37366f]),
-            "Red Rose" => Some([0xff200710, 0xff8a2648, 0xff44213f]),
+            "Red Rose" => Some([0xff160b0f, 0xff1f1014, 0xff10090c]),
             "Genshin" => Some([0xff151c2d, 0xff2c3852, 0xff192031]),
-            "WuWa" => Some([0xff091019, 0xff0e1b2b, 0xff0c101f]),
+            "Shorekeeper" => Some([0xff091019, 0xff0e1b2b, 0xff0c101f]),
             "One Piece" => Some([0xff121b28, 0xff1f2f42, 0xff141d29]),
             "Custom" => Some([background, mix(background, accent, 22), background]),
             _ => None,
@@ -255,8 +257,9 @@ impl Theme {
             danger: 0xffef697c,
             gradient,
             ornate: settings.theme == "Genshin",
-            wave: settings.theme == "WuWa",
+            wave: settings.theme == "Shorekeeper",
             pirate: settings.theme == "One Piece",
+            rose: settings.theme == "Red Rose",
         }
     }
 }

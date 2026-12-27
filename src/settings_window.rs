@@ -47,9 +47,7 @@ const COLOR_DANGER: u32 = 0xffef697c;
 const EDIT_BG_COLORREF: u32 = 0x001e140f;
 const EDIT_TEXT_COLORREF: u32 = 0x00faf4ee;
 
-const THEMES: [&str; 7] = [
-    "OLED", "Shorekeeper", "Red Rose", "Genshin", "WuWa", "One Piece", "Custom",
-];
+const THEMES: [&str; 6] = ["OLED", "Shorekeeper", "Red Rose", "Genshin", "One Piece", "Custom"];
 const MOTION_STYLES: [(&str, &str); 3] = [
     ("Spring", "Lively bounce"),
     ("Smooth", "Silky ease"),
