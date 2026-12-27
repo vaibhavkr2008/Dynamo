@@ -1,44 +1,97 @@
 # Dynamo
 
-Island is a portable Windows 11 dynamic-island utility written in Rust using the native Windows APIs and GDI+ rendering.
+A portable, native **dynamic island for Windows 11**. Dynamo (shipped as `Island.exe`) puts a pill at the top of your screen that expands on hover into media controls, synced lyrics, notifications, battery readings, timers, call controls, shortcuts, and a gaming performance overlay.
 
-## Run
+Written in Rust with the native Windows APIs and GDI+ rendering. There is no installer, runtime, or browser engine, only a single executable.
 
-Download [Island.exe](Island.exe) and open it, or run `Island.exe --settings` to open preferences directly. Hover over the pill at the top of your active screen to expand it. Right-click the pill or tray icon to open settings or exit. The launcher has an **Add shortcut** tile that opens the Windows file picker.
+## Contents
 
-The dark-themed tabbed settings window includes a live island preview, OLED, moving Shorekeeper and Red Rose gradients, custom color pickers, adjustable UI/text scale, spring/smooth/crisp motion styles and animation speed, idle opacity, lyric layout, Windows startup, feature switches, notification filters, visual pinned shortcut management, and timer duration. Preferences are saved to `%LOCALAPPDATA%\Island\settings.json`. Enable **Start with Windows** to launch Dynamo automatically when you sign in. Set idle opacity to 100% to disable dimming.
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Settings](#settings)
+- [Lyrics](#lyrics)
+- [Gaming overlay](#gaming-overlay)
+- [Build from source](#build-from-source)
+- [Windows integration and privacy](#windows-integration-and-privacy)
+- [Limitations](#limitations)
 
-Click the accessory charge indicator or open **Tools → Headset & devices** and select the accessory whose battery should stay pinned in the island.
+## Quick start
+
+1. Download [Island.exe](Island.exe) and run it. No installation is needed.
+2. Hover over the pill at the top of your active screen to expand it.
+3. Right-click the pill or the tray icon to open settings or exit.
+
+Run `Island.exe --settings` to open preferences directly. Turn on **Start with Windows** in settings to launch Dynamo when you sign in.
 
 ## Features
 
-- Now playing with a rotating album disc, playback progress and seeking, master volume, mute, and audio output selection.
-- Synced lyrics in the elongated compact pill, with animated line transitions, adjustable timing, and optional side-panel or stacked rectangular layouts.
-- Incoming Windows toast notifications and recent notification history with per-app exclusions and Windows application icons.
-- Laptop and headset battery readings, Bluetooth accessory charge levels, download activity, countdown timer, and stopwatch.
-- WhatsApp, Discord, Teams, and Telegram call detection and controls where exposed through Windows accessibility. The call card displays a name and local notification avatar when available and provides an app shortcut when the native controls are unavailable.
-- Active-monitor positioning, fullscreen hiding, and collision avoidance for detected floating call windows.
-- User-defined application shortcuts with icons, direct file-browser pinning, and paging for lists.
-- Gaming performance overlay with presented FPS, frame time, estimated 1% low, CPU, RAM, and AMD GPU load, power, temperature, and clock.
+| Area | What you get |
+| --- | --- |
+| **Media** | Now playing with a rotating album disc, progress and seeking, master volume, mute, and audio output selection. |
+| **Lyrics** | Synced lyrics inside the compact pill, with animated line changes, adjustable timing, and optional side-panel or stacked layouts. |
+| **Notifications** | Incoming Windows toasts plus recent history, with per-app exclusions and app icons. |
+| **Battery and devices** | Laptop and headset battery, Bluetooth accessory charge levels, and a pinned accessory of your choice. |
+| **Activity** | Download progress, a countdown timer, and a stopwatch. |
+| **Calls** | Detection and controls for WhatsApp, Discord, Teams, and Telegram, with the caller name and local notification avatar when available. |
+| **Shortcuts** | Pinned app shortcuts with icons and paging. Use the **Add shortcut** tile to pick a file with the Windows file picker. |
+| **Smart placement** | Follows the active monitor, hides over fullscreen apps, and moves away from detected floating call windows. |
+| **Gaming overlay** | Presented FPS, frame time, estimated 1% low, CPU, RAM, and AMD GPU load, power, temperature, and clock. |
 
-## Gaming overlay
+To pin an accessory's battery in the island, click the charge indicator or open **Tools → Headset & devices** and select the device.
 
-Press **Ctrl + Numpad Multiply** using the numeric keypad, or **Ctrl + Shift + 8**, to show or dismiss the performance overlay. Clicking outside dismisses it and the normal island stays hidden over a fullscreen game. The overlay uses the current foreground application's process and runs the frame/telemetry capture only while visible.
+## Settings
 
-The overlay is a native topmost window for windowed and borderless-fullscreen games. Exclusive fullscreen and some protected game display modes can prevent desktop overlays from appearing. Frame capture uses the embedded official [PresentMon 2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) console executable, and AMD metrics use the installed driver's ADL read-only monitoring API. PresentMon is extracted on demand into `%LOCALAPPDATA%\Island\telemetry` with its MIT license. Some processes or machine policies require additional ETW permissions, and readings are displayed only when available.
+Preferences are saved to `%LOCALAPPDATA%\Island\settings.json`. The dark, tabbed settings window includes a live preview of the island and controls for:
+
+- **Themes:** OLED, animated Shorekeeper and Red Rose gradients, and custom color pickers.
+- **Scale:** UI and text size.
+- **Motion:** spring, smooth, or crisp styles, plus animation speed.
+- **Opacity:** idle opacity. Set it to 100% to turn off dimming.
+- **Lyrics:** layout and timing.
+- **System:** Windows startup, feature switches, and notification filters.
+- **Tools:** pinned shortcuts (managed visually) and timer duration.
 
 ## Lyrics
 
-Toggle **Lyrics** in the player or **Show lyrics** in the right-click menu to retrieve synced lines using [LRCLIB](https://lrclib.net/docs). The default inline layout elongates the compact pill and shows the current lyric alongside the album disc, track title, and battery readings. The Settings menu also offers a side panel and a stacked rectangle. The current track's title, artist, album, and duration are sent to the lyrics service for lookup while lyrics are enabled and shown. Adjust timing in half-second increments in either expanded lyrics panel when a track's synchronization needs correction. During idle, the pill fades to the configured opacity. While it displays lyrics or is expanded, it remains fully opaque.
+Turn on **Lyrics** in the player, or **Show lyrics** in the right-click menu. Synced lines come from [LRCLIB](https://lrclib.net/docs).
 
-## Build
+- The default inline layout lengthens the compact pill and shows the current line next to the album disc, track title, and battery readings.
+- The side panel and stacked rectangle layouts are available in settings.
+- If a track is out of sync, adjust the timing in half-second steps from either expanded lyrics panel.
+- The pill fades to your idle opacity when idle. It stays fully opaque while showing lyrics or expanded.
 
-Install the stable x64 MSVC Rust toolchain and Windows SDK with Visual Studio Build Tools. Run `./build.ps1` in PowerShell to create the optimized portable `Island.exe` in this directory. Use `./build.ps1 -Test` to run the regression tests as well. The script also supports the local minimal MSVC library environment used to build this version.
+## Gaming overlay
 
-## Windows integration details
+| Action | Shortcut |
+| --- | --- |
+| Show or dismiss the overlay | **Ctrl + Numpad ×** (numeric keypad), or **Ctrl + Shift + 8** |
 
-Media controls use the Windows global media session API. Bluetooth charge levels are available for devices that report them to Windows. Download activity follows temporary download files in Windows' Downloads folder and displays bytes received when a total size is unavailable. Audio output switching uses the Windows audio policy service and provides a Sound Settings button.
+Click outside the overlay to dismiss it. The normal island stays hidden over a fullscreen game. The overlay tracks the current foreground application's process, and frame and telemetry capture runs only while the overlay is visible.
 
-The notification reader uses Windows' listener when available. If the portable app lacks listener access, it reads the local user's Windows notification history in read-only mode, subject to the notification access status. Windows notification privacy settings and individual app exposure determine which notifications are available. The app does not transmit notification data.
+It is a native topmost window and works with windowed and borderless-fullscreen games. Frame capture uses the embedded official [PresentMon 2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) console executable (MIT license). AMD metrics use the installed driver's read-only ADL monitoring API. PresentMon is extracted on demand to `%LOCALAPPDATA%\Island\telemetry`.
 
-Live calls depend on the accessible control names provided by each app and its installed version. Some app updates, languages, or calling modes may expose fewer controls or only a notification. The Island uses the controls that can be discovered and keeps the source app accessible.
+## Build from source
+
+**Requirements:** the stable x64 MSVC Rust toolchain and the Windows SDK (via Visual Studio Build Tools).
+
+```powershell
+./build.ps1          # build the optimized, portable Island.exe in this directory
+./build.ps1 -Test    # build and also run the regression tests
+```
+
+The script also supports the local minimal MSVC library environment used to build this version.
+
+## Windows integration and privacy
+
+- **Media:** uses the Windows global media session API.
+- **Bluetooth:** charge levels appear for devices that report them to Windows.
+- **Downloads:** follows temporary download files in your Downloads folder. It shows bytes received when the total size is unknown.
+- **Audio output:** switching uses the Windows audio policy service. A Sound Settings button is included.
+- **Notifications:** uses Windows' notification listener when available. Without listener access, it reads your local notification history read-only, subject to your Windows notification privacy settings and each app's exposure. Dynamo does not transmit notification data.
+- **Lyrics lookup:** while lyrics are enabled and shown, the current track's title, artist, album, and duration are sent to LRCLIB. Nothing else is sent.
+
+## Limitations
+
+- **Calls** rely on the accessible control names each app exposes, so app updates, languages, or calling modes may expose fewer controls or only a notification. Dynamo uses what it can discover and keeps the source app accessible. When native controls are unavailable, the call card offers an app shortcut.
+- **Gaming overlay:** exclusive fullscreen and some protected display modes can prevent desktop overlays from appearing. Some processes or machine policies need extra ETW permissions. Readings appear only when available.
+- **Platform:** Windows 11 only.
