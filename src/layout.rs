@@ -31,9 +31,11 @@ pub enum Action {
     Launch(String),
     Notice(String),
     OpenCall(usize),
-    TimerStart(u32),
-    TimerPause,
+    TimerPreset(u32),
+    TimerAdjust(i32),
+    TimerToggle,
     TimerReset,
+    StopwatchLap,
     StopwatchToggle,
     StopwatchReset,
     NotificationAccess,
@@ -61,6 +63,13 @@ pub struct View<'a> {
     pub timer: &'a str,
     pub timer_running: bool,
     pub timer_active: bool,
+    /// Elapsed share of the running or paused countdown.
+    pub timer_progress: f32,
+    /// Length in minutes of the running countdown, or of the next one.
+    pub timer_length: u32,
+    pub lap: &'a str,
+    /// Combined growth of in-progress downloads, in bytes per second.
+    pub download_speed: u64,
     pub stopwatch: &'a str,
     pub stopwatch_running: bool,
     pub call_duration: &'a str,
@@ -170,7 +179,7 @@ impl View<'_> {
             }
             Page::Inbox => {
                 if self.data.notifications.is_empty() {
-                    254.0
+                    264.0
                 } else {
                     Self::HEADER + self.rows(self.data.notifications.len(), 3) as f32 * 76.0 + 42.0
                 }
@@ -1168,32 +1177,47 @@ impl View<'_> {
         let pages = notices.len().div_ceil(3);
         let page = self.index.min(pages.saturating_sub(1));
         if notices.is_empty() {
+            inbox_art(c, w / 2.0, 134.0);
             c.text(
                 "You're all caught up",
-                Rect::new(20.0, 115.0, w - 40.0, 45.0),
-                20.0,
+                Rect::new(20.0, 167.0, w - 40.0, 28.0),
+                17.5,
                 t.text,
                 true,
                 true,
             );
             c.text(
-                self.data.notification_source,
-                Rect::new(20.0, 165.0, w - 40.0, 26.0),
+                if self.data.notification_source == "Windows notifications" {
+                    "No new Windows notifications at the moment."
+                } else {
+                    self.data.notification_source
+                },
+                Rect::new(20.0, 193.0, w - 40.0, 21.0),
                 12.5,
                 t.muted,
                 false,
                 true,
             );
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(30.0, 199.0, w - 60.0, 36.0),
-                "Notification access",
-                Action::NotificationAccess,
-                false,
-                None,
+            let rect = Rect::new((w - 156.0) / 2.0, 223.0, 156.0, 29.0);
+            self.surface_button(c, t, rect, 9.0);
+            c.icon(
+                '\u{ea8f}',
+                Rect::new(rect.x + 9.0, rect.y, 22.0, rect.h),
+                13.0,
+                t.text,
             );
+            c.text(
+                "Notification Access",
+                Rect::new(rect.x + 29.0, rect.y, rect.w - 34.0, rect.h),
+                12.5,
+                t.text,
+                true,
+                true,
+            );
+            hits.push(Hit {
+                rect,
+                action: Action::NotificationAccess,
+            });
             return;
         }
         for (row, n) in notices.iter().skip(page * 3).take(3).enumerate() {
@@ -1287,145 +1311,56 @@ impl View<'_> {
     fn tools(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
         let mut y = Self::HEADER;
         if self.settings.timer {
-            Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
-            c.text(
-                "Countdown",
-                Rect::new(24.0, y + 4.0, 125.0, 23.0),
-                12.5,
-                t.muted,
-                true,
-                false,
-            );
-            c.text(
-                self.timer,
-                Rect::new(22.0, y + 24.0, 157.0, 42.0),
-                28.0,
-                t.text,
-                true,
-                false,
-            );
-            let left = w - 176.0;
-            if self.timer_active {
-                self.button(
-                    c,
-                    t,
-                    hits,
-                    Rect::new(left, y + 24.0, 77.0, 35.0),
-                    if self.timer_running {
-                        "Pause"
-                    } else {
-                        "Resume"
-                    },
-                    Action::TimerPause,
-                    true,
-                    None,
-                );
-                self.button(
-                    c,
-                    t,
-                    hits,
-                    Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
-                    "Reset",
-                    Action::TimerReset,
-                    false,
-                    None,
-                );
-            } else {
-                self.button(
-                    c,
-                    t,
-                    hits,
-                    Rect::new(left, y + 24.0, 77.0, 35.0),
-                    "5 min",
-                    Action::TimerStart(5),
-                    false,
-                    None,
-                );
-                self.button(
-                    c,
-                    t,
-                    hits,
-                    Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
-                    &format!("{} min", self.settings.timer_minutes),
-                    Action::TimerStart(self.settings.timer_minutes),
-                    true,
-                    None,
-                );
-            }
+            self.countdown(c, t, w, y, hits);
             y += 82.0;
-            Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
-            c.text(
-                "Stopwatch",
-                Rect::new(24.0, y + 4.0, 125.0, 23.0),
-                12.5,
-                t.muted,
-                true,
-                false,
-            );
-            c.text(
-                self.stopwatch,
-                Rect::new(22.0, y + 24.0, 155.0, 42.0),
-                27.0,
-                t.text,
-                true,
-                false,
-            );
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(left, y + 24.0, 77.0, 35.0),
-                if self.stopwatch_running {
-                    "Pause"
-                } else {
-                    "Start"
-                },
-                Action::StopwatchToggle,
-                true,
-                None,
-            );
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(left + 81.0, y + 24.0, 70.0, 35.0),
-                "Reset",
-                Action::StopwatchReset,
-                false,
-                None,
-            );
+            self.stopwatch_card(c, t, w, y, hits);
             y += 82.0;
         }
         let count = self.settings.bluetooth as usize + self.settings.downloads as usize;
         if count > 0 {
-            let bw = (w - 20.0 - if count == 2 { 6.0 } else { 0.0 }) / count as f32;
+            let bw = (w - 20.0 - if count == 2 { 7.0 } else { 0.0 }) / count as f32;
             let mut x = 10.0;
             if self.settings.bluetooth {
                 let rect = Rect::new(x, y, bw, 65.0);
                 self.hover_card(c, t, rect);
+                c.headphones(x + 10.0, y + 9.0, t.text);
+                let title = "Headset & Devices ›";
+                let title_size = (12.5 * (bw - 42.0) / c.measure(title, 12.5, true)).clamp(10.5, 12.5);
                 c.text(
-                    "Headset & devices ›",
-                    Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
-                    13.0,
+                    title,
+                    Rect::new(x + 32.0, y + 6.0, bw - 34.0, 22.0),
+                    title_size,
                     t.text,
                     true,
                     false,
                 );
                 if let Some(device) = self.headset() {
-                    device_icon(c, device, x + 11.0, y + 35.0, t.accent);
+                    let chip = Rect::new(x + bw - 52.0, y + 35.0, 44.0, 19.0);
+                    let name_w = chip.x - x - 11.0;
+                    let size = (12.0 * name_w / (c.measure(&device.name, 12.0, false) + 5.0))
+                        .clamp(9.5, 12.0);
                     c.text(
-                        &format!("{}% · {}", device.percent, device.name),
-                        Rect::new(x + 31.0, y + 27.0, bw - 40.0, 30.0),
-                        13.0,
-                        t.accent,
-                        true,
+                        &device.name,
+                        Rect::new(x + 8.0, y + 33.0, name_w, 23.0),
+                        size,
+                        t.text,
                         false,
+                        false,
+                    );
+                    self.pill(c, t, chip, false);
+                    c.text(
+                        &format!("{}%", device.percent),
+                        chip,
+                        11.0,
+                        if device.percent < 25 { t.danger } else { t.text },
+                        true,
+                        true,
                     );
                 } else {
                     c.text(
                         "No battery readings",
-                        Rect::new(x + 9.0, y + 28.0, bw - 18.0, 30.0),
-                        12.5,
+                        Rect::new(x + 8.0, y + 32.0, bw - 16.0, 25.0),
+                        12.0,
                         t.muted,
                         false,
                         false,
@@ -1435,31 +1370,49 @@ impl View<'_> {
                     rect,
                     action: Action::Page(Page::Bluetooth),
                 });
-                x += bw + 6.0;
+                x += bw + 7.0;
             }
             if self.settings.downloads {
                 let rect = Rect::new(x, y, bw, 65.0);
                 self.hover_card(c, t, rect);
+                c.icon('\u{e896}', Rect::new(x + 9.0, y + 8.0, 20.0, 19.0), 14.0, t.text);
                 c.text(
                     "Downloads ›",
-                    Rect::new(x + 9.0, y + 3.0, bw - 18.0, 24.0),
-                    13.0,
+                    Rect::new(x + 32.0, y + 6.0, bw - 38.0, 22.0),
+                    12.5,
                     t.text,
                     true,
                     false,
                 );
+                let files = &self.data.downloads;
+                let label = if files.is_empty() {
+                    "No active files".into()
+                } else {
+                    format!("{} in progress", files.len())
+                };
                 c.text(
-                    &if self.data.downloads.is_empty() {
-                        "No active files".into()
-                    } else {
-                        format!("{} in progress", self.data.downloads.len())
-                    },
-                    Rect::new(x + 9.0, y + 28.0, bw - 18.0, 30.0),
-                    13.0,
-                    t.accent,
-                    true,
+                    &label,
+                    Rect::new(x + 8.0, y + 31.0, bw - 16.0, 21.0),
+                    12.0,
+                    t.text,
+                    false,
                     false,
                 );
+                if !files.is_empty() {
+                    let detail = if self.download_speed > 0 {
+                        format!("{}/s", format_bytes(self.download_speed))
+                    } else {
+                        format_bytes(files.iter().map(|file| file.bytes).sum())
+                    };
+                    let dw = c.measure(&detail, 10.5, false);
+                    c.text_left(&detail, x + bw - 10.0 - dw, y + 31.0, 21.0, 10.5, t.muted, false);
+                    // Partial files carry no total size, so the bar only shows activity.
+                    let track = Rect::new(x + 10.0, y + 55.0, bw - 20.0, 3.5);
+                    c.rounded(track, 1.75, with_alpha(t.text, 46), None);
+                    let span = track.w * 0.35;
+                    let offset = (track.w - span) * (0.5 - 0.5 * (self.phase * 4.0).cos());
+                    c.rounded(Rect::new(track.x + offset, track.y, span, track.h), 1.75, t.text, None);
+                }
                 hits.push(Hit {
                     rect,
                     action: Action::Page(Page::Downloads),
@@ -1468,17 +1421,243 @@ impl View<'_> {
             y += 74.0;
         }
         if self.settings.gaming_overlay {
-            self.button(
-                c,
-                t,
-                hits,
-                Rect::new(10.0, y, w - 20.0, 36.0),
-                "Performance overlay    Ctrl + *",
-                Action::GameToggle,
+            let rect = Rect::new(10.0, y, w - 20.0, 36.0);
+            self.hover_card(c, t, rect);
+            c.icon('\u{ec4a}', Rect::new(19.0, y + 8.0, 20.0, 20.0), 14.0, t.text);
+            c.text(
+                "Performance overlay",
+                Rect::new(40.0, y, 130.0, 36.0),
+                12.5,
+                t.text,
                 false,
-                Some(t.accent),
+                false,
+            );
+            let mut x = 174.0;
+            for (key, key_w) in [("Ctrl", 30.0), ("*", 18.0)] {
+                if key == "*" {
+                    c.text("+", Rect::new(x, y, 14.0, 36.0), 12.0, t.muted, false, true);
+                    x += 14.0;
+                }
+                let cap = Rect::new(x, y + 9.0, key_w, 18.0);
+                c.rounded(cap, 4.0, with_alpha(t.text, 14), Some(with_alpha(t.text, 50)));
+                c.text(key, cap, 11.0, t.text, false, true);
+                x += key_w;
+            }
+            // Always off here: the overlay replaces this panel while it is open.
+            let toggle = Rect::new(w - 51.0, y + 9.0, 32.0, 18.0);
+            c.rounded(toggle, 9.0, with_alpha(t.text, 22), Some(with_alpha(t.text, 70)));
+            c.circle(toggle.x + 3.0, toggle.y + 3.0, 12.0, t.text);
+            hits.push(Hit {
+                rect,
+                action: Action::GameToggle,
+            });
+        }
+    }
+
+    fn countdown(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
+        hourglass(c, 27.0, y + 17.0, t.text);
+        c.text(
+            "Countdown",
+            Rect::new(38.0, y + 6.0, 110.0, 22.0),
+            13.0,
+            t.text,
+            true,
+            false,
+        );
+        let mut x = w - 145.0;
+        for (label, minutes, chip_w) in [("5m", 5, 28.0), ("15m", 15, 32.0), ("25m", 25, 34.0)] {
+            let rect = Rect::new(x, y + 8.0, chip_w, 18.0);
+            let selected = self.timer_length == minutes;
+            self.pill(c, t, rect, selected);
+            if selected {
+                c.rounded(rect, 9.0, 0, Some(t.text));
+            }
+            c.text(label, rect, 11.0, t.text, true, true);
+            hits.push(Hit {
+                rect,
+                action: Action::TimerPreset(minutes),
+            });
+            x += chip_w + 5.0;
+        }
+        let add = Rect::new(w - 36.0, y + 8.0, 18.0, 18.0);
+        self.pill(c, t, add, false);
+        c.icon('\u{e710}', add, 9.0, t.text);
+        hits.push(Hit {
+            rect: add,
+            action: Action::TimerAdjust(5),
+        });
+
+        c.text(
+            self.timer,
+            Rect::new(20.0, y + 27.0, w - 190.0, 37.0),
+            28.0,
+            t.text,
+            true,
+            false,
+        );
+
+        let play = Rect::new(w - 162.0, y + 31.0, 29.0, 29.0);
+        let grow = 1.2 * self.hover_weight(play);
+        c.circle(play.x - grow, play.y - grow, play.w + grow * 2.0, t.text);
+        let (cx, cy) = (play.x + 14.5, play.y + 14.5);
+        if self.timer_running {
+            for x in [cx - 4.5, cx + 1.5] {
+                c.rounded(Rect::new(x, cy - 5.5, 3.0, 11.0), 1.0, t.background, None);
+            }
+        } else {
+            c.triangle(
+                [(cx - 3.5, cy - 6.0), (cx + 6.0, cy), (cx - 3.5, cy + 6.0)],
+                t.background,
             );
         }
+        hits.push(Hit {
+            rect: play,
+            action: Action::TimerToggle,
+        });
+
+        let reset = Rect::new(w - 127.0, y + 31.0, 29.0, 29.0);
+        self.pill(c, t, reset, false);
+        reset_icon(c, reset.x + 14.5, reset.y + 14.5, t.text);
+        hits.push(Hit {
+            rect: reset,
+            action: Action::TimerReset,
+        });
+
+        // Edit capsule: pencil opens Settings, the stepper adds or removes a minute.
+        let capsule = Rect::new(w - 92.0, y + 31.0, 68.0, 29.0);
+        self.pill(c, t, capsule, false);
+        c.line(
+            capsule.x + 34.0,
+            capsule.y + 7.0,
+            capsule.x + 34.0,
+            capsule.y + 22.0,
+            1.0,
+            with_alpha(t.text, 60),
+        );
+        let pencil = Rect::new(capsule.x, capsule.y, 34.0, 29.0);
+        c.icon('\u{e70f}', pencil, 13.0, t.text);
+        hits.push(Hit {
+            rect: pencil,
+            action: Action::Settings,
+        });
+        let sx = capsule.x + 50.0;
+        let sy = capsule.y;
+        c.line(sx - 4.0, sy + 9.0, sx + 4.0, sy + 9.0, 1.3, t.text);
+        c.line(sx, sy + 5.0, sx, sy + 13.0, 1.3, t.text);
+        c.line(sx - 6.0, sy + 15.5, sx + 6.0, sy + 15.5, 1.0, with_alpha(t.text, 120));
+        c.line(sx - 4.0, sy + 21.0, sx + 4.0, sy + 21.0, 1.3, t.text);
+        for (top, minutes) in [(0.0, 1), (15.0, -1)] {
+            hits.push(Hit {
+                rect: Rect::new(capsule.x + 34.0, sy + top, 34.0, 15.0 - top / 15.0),
+                action: Action::TimerAdjust(minutes),
+            });
+        }
+
+        let track = Rect::new(26.0, y + 65.5, w - 52.0, 3.5);
+        c.rounded(track, 1.75, with_alpha(t.text, 46), None);
+        if self.timer_progress > 0.0 {
+            c.rounded(
+                Rect::new(track.x, track.y, (track.w * self.timer_progress).max(3.5), track.h),
+                1.75,
+                t.text,
+                None,
+            );
+        }
+    }
+
+    fn stopwatch_card(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
+        Self::card(c, t, Rect::new(10.0, y, w - 20.0, 76.0));
+        c.icon('\u{e916}', Rect::new(18.0, y + 7.0, 19.0, 20.0), 14.0, t.text);
+        c.text(
+            "Stopwatch",
+            Rect::new(38.0, y + 6.0, 90.0, 22.0),
+            13.0,
+            t.text,
+            true,
+            false,
+        );
+        if !self.lap.is_empty() {
+            let lw = c.measure(self.lap, 11.0, false);
+            c.text_left(self.lap, w - 60.0 - lw, y + 8.0, 18.0, 11.0, t.muted, false);
+        }
+        let lap = Rect::new(w - 50.0, y + 8.0, 31.0, 18.0);
+        self.pill(c, t, lap, false);
+        c.text(
+            "Lap",
+            lap,
+            11.0,
+            if self.stopwatch_running { t.text } else { t.muted },
+            true,
+            true,
+        );
+        hits.push(Hit {
+            rect: lap,
+            action: Action::StopwatchLap,
+        });
+
+        // The tenths digit is dimmed.
+        let (whole, tenth) = self
+            .stopwatch
+            .split_at(self.stopwatch.find('.').unwrap_or(self.stopwatch.len()));
+        c.text_left(whole, 27.0, y + 27.0, 37.0, 28.0, t.text, true);
+        let ww = c.measure(whole, 28.0, true);
+        c.text_left(tenth, 27.0 + ww, y + 27.0, 37.0, 28.0, t.muted, true);
+
+        let start = Rect::new(w - 171.0, y + 31.0, 71.0, 29.0);
+        let hover = self.hover_weight(start);
+        c.rounded(start, 14.5, with_alpha(t.text, 235 + (20.0 * hover) as u32), None);
+        if self.stopwatch_running {
+            for x in [start.x + 13.0, start.x + 18.0] {
+                c.rounded(Rect::new(x, start.y + 9.0, 3.0, 11.0), 1.0, t.background, None);
+            }
+        } else {
+            c.triangle(
+                [
+                    (start.x + 13.0, start.y + 9.0),
+                    (start.x + 22.0, start.y + 14.5),
+                    (start.x + 13.0, start.y + 20.0),
+                ],
+                t.background,
+            );
+        }
+        c.text(
+            if self.stopwatch_running { "Pause" } else { "Start" },
+            Rect::new(start.x + 24.0, start.y, 44.0, start.h),
+            12.5,
+            t.background,
+            true,
+            true,
+        );
+        hits.push(Hit {
+            rect: start,
+            action: Action::StopwatchToggle,
+        });
+        let reset = Rect::new(w - 94.0, y + 31.0, 70.0, 29.0);
+        self.pill(c, t, reset, false);
+        reset_icon(c, reset.x + 17.0, reset.y + 14.5, t.text);
+        c.text(
+            "Reset",
+            Rect::new(reset.x + 25.0, reset.y, 42.0, reset.h),
+            12.5,
+            t.text,
+            true,
+            true,
+        );
+        hits.push(Hit {
+            rect: reset,
+            action: Action::StopwatchReset,
+        });
+    }
+
+    fn surface_button(&self, c: &Canvas, t: Theme, rect: Rect, radius: f32) {
+        let hover = self.hover_weight(rect);
+        c.rounded(
+            rect,
+            radius,
+            with_alpha(t.text, (22.0 + 18.0 * hover) as u32),
+            Some(with_alpha(t.text, (38.0 + 30.0 * hover) as u32)),
+        );
     }
 
     fn apps(&self, c: &Canvas, t: Theme, w: f32, hits: &mut Vec<Hit>) {
@@ -1490,8 +1669,8 @@ impl View<'_> {
             let x = 10.0 + (row % 2) as f32 * (bw + 6.0);
             let y = Self::HEADER + (row / 2) as f32 * 62.0;
             let rect = Rect::new(x, y, bw, 55.0);
-            self.hover_card(c, t, rect);
             if let Some(pin) = self.settings.pinned.get(index) {
+                self.hover_card(c, t, rect);
                 c.app_icon(
                     &format!("pin:{}", pin.target),
                     &pin.target,
@@ -1502,10 +1681,18 @@ impl View<'_> {
                 );
                 c.text(
                     &pin.name,
-                    Rect::new(x + 53.0, y + 7.0, bw - 58.0, 41.0),
+                    Rect::new(x + 53.0, y + 9.0, bw - 58.0, 21.0),
                     14.0,
                     t.text,
                     true,
+                    false,
+                );
+                c.text(
+                    shortcut_kind(&pin.target),
+                    Rect::new(x + 53.0, y + 29.0, bw - 58.0, 18.0),
+                    11.5,
+                    t.muted,
+                    false,
                     false,
                 );
                 hits.push(Hit {
@@ -1513,25 +1700,28 @@ impl View<'_> {
                     action: Action::Launch(pin.target.clone()),
                 });
             } else {
+                let hover = self.hover_weight(rect);
+                c.rounded(rect, 16.0, with_alpha(t.text, (6.0 + 14.0 * hover) as u32), None);
+                c.dashed(rect, 16.0, with_alpha(t.text, 70));
                 c.rounded(
                     Rect::new(x + 9.0, y + 9.0, 37.0, 37.0),
-                    11.0,
-                    with_alpha(t.accent, 35),
-                    Some(with_alpha(t.accent, 130)),
+                    10.0,
+                    with_alpha(t.text, 16),
+                    Some(with_alpha(t.text, 40)),
                 );
                 c.text(
                     "+",
                     Rect::new(x + 9.0, y + 9.0, 37.0, 37.0),
-                    24.0,
-                    t.accent,
-                    true,
+                    23.0,
+                    t.text,
+                    false,
                     true,
                 );
                 c.text(
                     "Add shortcut",
                     Rect::new(x + 53.0, y + 7.0, bw - 58.0, 41.0),
-                    14.0,
-                    t.accent,
+                    13.5,
+                    t.text,
                     true,
                     false,
                 );
@@ -1957,6 +2147,56 @@ fn device_icon(c: &Canvas, device: &DeviceBattery, x: f32, y: f32, color: u32) {
         );
     }
 }
+fn shortcut_kind(target: &str) -> &'static str {
+    let target = target.to_ascii_lowercase();
+    if target.ends_with("explorer.exe") {
+        "File manager"
+    } else if target.starts_with("ms-settings:") {
+        "System"
+    } else if target.ends_with("calc.exe") {
+        "Utility"
+    } else if target.starts_with("http") {
+        "Website"
+    } else {
+        "App"
+    }
+}
+
+fn hourglass(c: &Canvas, x: f32, y: f32, color: u32) {
+    for dy in [-6.0, 6.0] {
+        c.line(x - 4.0, y + dy, x + 4.0, y + dy, 1.3, color);
+        c.line(x - 3.0, y + dy, x + 3.0, y - dy, 1.1, color);
+    }
+}
+
+/// Anticlockwise "start over" arrow.
+fn reset_icon(c: &Canvas, x: f32, y: f32, color: u32) {
+    c.arc(x, y, 5.5, 230.0, 300.0, 1.5, color);
+    c.triangle([(x - 6.5, y - 6.5), (x - 1.5, y - 4.5), (x - 5.5, y - 1.0)], color);
+}
+
+/// Tray, bell and tick drawn over a soft two-tone glow.
+fn inbox_art(c: &Canvas, x: f32, y: f32) {
+    for i in 0..10 {
+        let d = 82.0 - i as f32 * 5.0;
+        c.circle(x - d / 2.0 - 8.0, y - d / 2.0 - 4.0, d, 0x0548b4f0);
+        c.circle(x - d / 2.0 + 14.0, y - d / 2.0 + 10.0, d * 0.7, 0x04f0a050);
+    }
+    let edge = 0xffc4dcea;
+    c.rounded(Rect::new(x - 19.0, y - 6.0, 38.0, 22.0), 6.0, 0x3090b8d0, Some(edge));
+    c.rounded(Rect::new(x - 24.0, y + 4.0, 48.0, 19.0), 5.0, 0xd0405464, Some(edge));
+    c.rounded(Rect::new(x - 8.0, y + 2.0, 16.0, 8.0), 4.0, 0xff263440, Some(edge));
+    c.arc(x, y - 17.0, 8.0, 180.0, 180.0, 1.8, edge);
+    c.line(x - 8.0, y - 17.0, x - 9.0, y - 9.0, 1.8, edge);
+    c.line(x + 8.0, y - 17.0, x + 9.0, y - 9.0, 1.8, edge);
+    c.line(x - 12.0, y - 8.0, x + 12.0, y - 8.0, 1.8, edge);
+    c.circle(x - 2.5, y - 7.0, 5.0, edge);
+    c.circle(x - 2.0, y - 28.0, 4.0, edge);
+    c.circle(x + 7.0, y - 30.0, 18.0, 0xff9bd8f8);
+    c.line(x + 12.0, y - 21.0, x + 15.0, y - 18.0, 1.8, 0xff14222c);
+    c.line(x + 15.0, y - 18.0, x + 20.0, y - 24.0, 1.8, 0xff14222c);
+}
+
 fn media_time(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)

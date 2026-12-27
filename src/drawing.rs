@@ -658,6 +658,38 @@ impl Canvas<'_> {
         }
     }
 
+    /// Stroked arc around (`x`, `y`); angles in degrees, clockwise from three o'clock.
+    pub fn arc(&self, x: f32, y: f32, radius: f32, start: f32, sweep: f32, width: f32, color: u32) {
+        let color = self.color(color);
+        unsafe {
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(color, width, UnitPixel, &mut pen) == 0 {
+                GdipSetPenStartCap(pen, LineCapRound);
+                GdipSetPenEndCap(pen, LineCapRound);
+                let d = radius * 2.0;
+                GdipDrawArc(self.graphics, pen, x - radius, y - radius, d, d, start, sweep);
+                GdipDeletePen(pen);
+            }
+        }
+    }
+
+    pub fn dashed(&self, rect: Rect, radius: f32, color: u32) {
+        let color = self.color(color);
+        unsafe {
+            let path = round_path(rect, radius);
+            if path.is_null() {
+                return;
+            }
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(color, 1.0, UnitPixel, &mut pen) == 0 {
+                GdipSetPenDashStyle(pen, DashStyleDash);
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+    }
+
     pub fn triangle(&self, points: [(f32, f32); 3], fill: u32) {
         let fill = self.color(fill);
         let points = points.map(|(x, y)| PointF { X: x, Y: y });

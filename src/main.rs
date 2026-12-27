@@ -272,6 +272,10 @@ struct App {
     lyric_offset: i32,
     stopwatch: Stopwatch,
     stopwatch_text: String,
+    lap_text: String,
+    laps: u32,
+    download_sample: (Instant, u64),
+    download_speed: u64,
     game_session: Option<performance::Session>,
     game_metrics: performance::Metrics,
     game_pid: Option<u32>,
@@ -351,6 +355,10 @@ impl App {
             lyric_offset: 0,
             stopwatch: Stopwatch::default(),
             stopwatch_text: "00:00.0".into(),
+            lap_text: String::new(),
+            laps: 0,
+            download_sample: (now, 0),
+            download_speed: 0,
             game_session: None,
             game_metrics: performance::Metrics::default(),
             game_pid: None,
@@ -379,6 +387,14 @@ impl App {
             timer: &self.timer_text,
             timer_running: self.timer.deadline.is_some(),
             timer_active: self.timer.active(),
+            timer_progress: self.timer.progress(),
+            timer_length: if self.timer.active() {
+                (self.timer.total.as_secs() / 60) as u32
+            } else {
+                self.settings.timer_minutes
+            },
+            lap: &self.lap_text,
+            download_speed: self.download_speed,
             stopwatch: &self.stopwatch_text,
             stopwatch_running: self.stopwatch.started.is_some(),
             call_duration: &self.call_time,
@@ -547,6 +563,20 @@ impl App {
         if self.stopwatch_text != stopwatch_text {
             self.stopwatch_text = stopwatch_text;
             if self.page == Page::Tools {
+                self.dirty = true;
+            }
+        }
+        let elapsed = now.duration_since(self.download_sample.0).as_secs_f32();
+        let total: u64 = self.data.downloads.iter().map(|d| d.bytes).sum();
+        // Sizes refresh less often than this runs, so wait for a change before measuring;
+        // a long stretch without one means the download has stalled.
+        if elapsed >= 1.0 && (total != self.download_sample.1 || elapsed >= 5.0) {
+            let speed = (total.saturating_sub(self.download_sample.1) as f32 / elapsed) as u64;
+            // The first sample of a new download has nothing to compare against.
+            let speed = if self.download_sample.1 == 0 { 0 } else { speed };
+            self.download_sample = (now, total);
+            if speed != self.download_speed {
+                self.download_speed = speed;
                 self.dirty = true;
             }
         }
@@ -829,7 +859,10 @@ impl App {
         }
         let lyric_scrolling =
             self.lyrics_visible && (self.lyric_scroll - self.lyric_index as f32).abs() > 0.005;
-        let animated = self.settings.live_gradient
+        let downloading =
+            interactive && self.page == Page::Tools && !self.data.downloads.is_empty();
+        let animated = downloading
+            || self.settings.live_gradient
             && config::Theme::from_settings(&self.settings)
                 .gradient
                 .is_some()
@@ -1194,13 +1227,40 @@ impl App {
                 }
             }
             Action::OpenCall(hwnd) => calls::open_call(hwnd),
-            Action::TimerStart(minutes) => {
-                self.timer.start(Duration::from_secs(minutes as u64 * 60))
+            Action::TimerPreset(minutes) => {
+                self.timer = Countdown::default();
+                self.set_timer_minutes(minutes);
             }
-            Action::TimerPause => self.timer.pause_resume(),
+            Action::TimerAdjust(minutes) => {
+                if self.timer.active() {
+                    self.timer.adjust(minutes);
+                } else {
+                    self.timer.finished = false;
+                    let next = self.settings.timer_minutes as i32 + minutes;
+                    self.set_timer_minutes(next.clamp(1, 180) as u32);
+                }
+            }
+            Action::TimerToggle => {
+                if self.timer.active() {
+                    self.timer.pause_resume();
+                } else {
+                    let minutes = self.settings.timer_minutes as u64;
+                    self.timer.start(Duration::from_secs(minutes * 60));
+                }
+            }
+            Action::StopwatchLap => {
+                if self.stopwatch.started.is_some() {
+                    self.laps += 1;
+                    self.lap_text = format!("Lap {} · {}", self.laps, self.stopwatch.text());
+                }
+            }
             Action::TimerReset => self.timer = Countdown::default(),
             Action::StopwatchToggle => self.stopwatch.toggle(),
-            Action::StopwatchReset => self.stopwatch = Stopwatch::default(),
+            Action::StopwatchReset => {
+                self.stopwatch = Stopwatch::default();
+                self.laps = 0;
+                self.lap_text.clear();
+            }
             Action::ToggleLyrics => {
                 if self.settings.lyrics_enabled {
                     self.lyrics_visible = !self.lyrics_visible;
@@ -1250,6 +1310,13 @@ impl App {
             Action::OpenDownloads => launch(&system::downloads_path().to_string_lossy()),
         }
         self.dirty = true;
+    }
+
+    fn set_timer_minutes(&mut self, minutes: u32) {
+        self.settings.timer_minutes = minutes;
+        if let Err(error) = self.settings.save() {
+            self.data.message = format!("Unable to save timer length · {error}");
+        }
     }
 
     fn add_pin(&mut self) {
@@ -1526,6 +1593,7 @@ struct Countdown {
     deadline: Option<Instant>,
     paused: Option<Duration>,
     finished: bool,
+    total: Duration,
 }
 
 #[derive(Default)]
@@ -1563,6 +1631,7 @@ impl Countdown {
     }
     fn start(&mut self, duration: Duration) {
         self.deadline = Some(Instant::now() + duration);
+        self.total = duration;
         self.paused = None;
         self.finished = false;
     }
@@ -1571,6 +1640,30 @@ impl Countdown {
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .or(self.paused)
             .unwrap_or_default()
+    }
+    fn progress(&self) -> f32 {
+        if !self.active() || self.total.is_zero() {
+            return 0.0;
+        }
+        (1.0 - self.remaining().as_secs_f32() / self.total.as_secs_f32()).clamp(0.0, 1.0)
+    }
+    /// Lengthens or shortens a running or paused countdown, keeping at least one minute.
+    fn adjust(&mut self, minutes: i32) {
+        let step = Duration::from_secs(minutes.unsigned_abs() as u64 * 60);
+        let remaining = self.remaining();
+        let next = if minutes >= 0 {
+            (remaining + step).min(Duration::from_secs(180 * 60))
+        } else if remaining > step {
+            remaining - step
+        } else {
+            return;
+        };
+        self.total = (self.total + next).saturating_sub(remaining);
+        if self.deadline.is_some() {
+            self.deadline = Some(Instant::now() + next);
+        } else {
+            self.paused = Some(next);
+        }
     }
     fn pause_resume(&mut self) {
         if let Some(deadline) = self.deadline.take() {
@@ -1653,6 +1746,19 @@ mod tests {
             app_id: String::new(),
             avatar_path: String::new(),
         }
+    }
+
+    #[test]
+    fn countdown_adjusts_while_paused() {
+        let mut timer = Countdown::default();
+        timer.start(Duration::from_secs(300));
+        timer.pause_resume();
+        timer.adjust(5);
+        assert!(timer.remaining() > Duration::from_secs(598));
+        assert_eq!(timer.total.as_secs(), 600);
+        timer.adjust(-20);
+        assert_eq!(timer.total.as_secs(), 600);
+        assert!(timer.progress() < 0.01);
     }
 
     #[test]
@@ -1772,6 +1878,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     if !app.settings.timer {
                         app.timer = Countdown::default();
                         app.stopwatch = Stopwatch::default();
+                        app.laps = 0;
+                        app.lap_text.clear();
                     }
                     app.lyrics_visible = app.settings.lyrics_enabled && app.settings.lyrics_show;
                     if !app.settings.gaming_overlay && app.game_session.is_some() {
