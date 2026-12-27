@@ -54,6 +54,12 @@ const TICK: usize = 1;
 const GAME_HOTKEY: i32 = 20;
 const GAME_HOTKEY_ROW: i32 = 21;
 const EXPAND_TIME: Duration = Duration::from_secs(6);
+/// Animation frames are paced to the monitor refresh rate, never above this.
+const MAX_FPS: u32 = 300;
+/// Interval of the backstop WM_TIMER while frames are driven by the high-resolution timer.
+const FAST_BACKSTOP_MS: u32 = 50;
+/// Spotify reports its playback position behind the audio it is playing.
+const SPOTIFY_LYRIC_LEAD_MS: i32 = 500;
 
 fn main() {
     unsafe {
@@ -113,13 +119,8 @@ fn main() {
         if open_settings {
             app.open_settings();
         }
-        let mut msg: MSG = mem::zeroed();
-        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            if !settings_window::handle_dialog_message(&msg) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        let state: *mut App = &mut *app;
+        run_message_loop(state);
         app.tray(false);
         let _ = app.commands.send(Command::Stop);
         drop(app);
@@ -130,6 +131,87 @@ fn main() {
             CloseHandle(mutex);
         }
     }
+}
+
+/// Pumps messages and, while the island animates, drives frames from a high-resolution
+/// waitable timer so animation can run at the monitor refresh rate (up to MAX_FPS) instead of
+/// the ~64 Hz granularity of WM_TIMER.
+unsafe fn run_message_loop(app: *mut App) {
+    use windows_sys::Win32::System::Threading::{
+        CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+        TIMER_ALL_ACCESS,
+    };
+    let mut timer = CreateWaitableTimerExW(
+        ptr::null(),
+        ptr::null(),
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS,
+    );
+    if timer.is_null() {
+        timer = CreateWaitableTimerExW(ptr::null(), ptr::null(), 0, TIMER_ALL_ACCESS);
+    }
+    let mut msg: MSG = mem::zeroed();
+    let mut next_frame = Instant::now();
+    'pump: loop {
+        while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                break 'pump;
+            }
+            if !settings_window::handle_dialog_message(&msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let fast = !timer.is_null() && (*app).fast && !(*app).picker_open;
+        if fast {
+            let now = Instant::now();
+            if now >= next_frame {
+                (*app).tick();
+                let period = (*app).frame_period;
+                next_frame = if now.duration_since(next_frame) > period {
+                    now + period
+                } else {
+                    next_frame + period
+                };
+            }
+        }
+        if fast && (*app).fast {
+            let due = next_frame.saturating_duration_since(Instant::now());
+            // Negative due time is relative, in 100 ns units.
+            let due_100ns = -((due.as_nanos() / 100).max(1) as i64);
+            SetWaitableTimer(timer, &due_100ns, 0, None, ptr::null(), 0);
+            MsgWaitForMultipleObjectsEx(1, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else {
+            next_frame = Instant::now();
+            MsgWaitForMultipleObjectsEx(0, ptr::null(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+    if !timer.is_null() {
+        CloseHandle(timer);
+    }
+}
+
+/// Frame period for the monitor the window is on: its refresh rate, clamped to 60..=MAX_FPS.
+fn refresh_period(hwnd: HWND) -> Duration {
+    let hz = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFOEXW = mem::zeroed();
+        info.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut mode: DEVMODEW = mem::zeroed();
+        mode.dmSize = mem::size_of::<DEVMODEW>() as u16;
+        if GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        ) != 0
+            && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+        {
+            mode.dmDisplayFrequency
+        } else {
+            60
+        }
+    };
+    let hz = if hz <= 1 { 60 } else { hz.clamp(60, MAX_FPS) };
+    Duration::from_secs_f64(1.0 / hz as f64)
 }
 
 struct App {
@@ -150,6 +232,8 @@ struct App {
     visible: bool,
     dirty: bool,
     interval: u32,
+    fast: bool,
+    frame_period: Duration,
     width_spring: Spring,
     height_spring: Spring,
     expand_spring: Spring,
@@ -225,6 +309,8 @@ impl App {
             visible: false,
             dirty: true,
             interval: 200,
+            fast: false,
+            frame_period: refresh_period(hwnd),
             width_spring: Spring::new(218.0),
             height_spring: Spring::new(44.0),
             expand_spring: Spring::new(0.0),
@@ -413,8 +499,7 @@ impl App {
         if self.data.media.playing {
             self.disc_angle = (self.disc_angle + dt * 46.0) % 360.0;
             for (i, bar) in self.eq_bars.iter_mut().enumerate() {
-                let target =
-                    0.26 + 0.74 * ((self.phase * 6.4 + i as f32 * 1.55).sin() * 0.5 + 0.5);
+                let target = 0.26 + 0.74 * ((self.phase * 6.4 + i as f32 * 1.55).sin() * 0.5 + 0.5);
                 *bar += (target - *bar) * (dt * 14.0).clamp(0.0, 1.0);
             }
         } else {
@@ -621,6 +706,7 @@ impl App {
                 self.visible = false;
                 self.renderer.release_surface();
             }
+            self.fast = false;
             self.set_interval(250);
             return;
         }
@@ -686,7 +772,9 @@ impl App {
         );
         let tab_moving = self.tab_spring.step(
             dt,
-            (self.settings.animation_ms * 3 / 4).max(120).min(self.settings.animation_ms),
+            (self.settings.animation_ms * 3 / 4)
+                .max(120)
+                .min(self.settings.animation_ms),
             "Smooth",
             0.002,
         );
@@ -724,6 +812,7 @@ impl App {
                 self.visible = false;
                 self.renderer.release_surface();
             }
+            self.fast = false;
             self.set_interval(250);
             return;
         };
@@ -741,7 +830,9 @@ impl App {
                 .gradient
                 .is_some()
             || self.data.media.playing
-                && (interactive && self.page == Page::Now || !expanded || self.view().inline_lyrics())
+                && (interactive && self.page == Page::Now
+                    || !expanded
+                    || self.view().inline_lyrics())
             || (self.lyrics_visible && interactive && (self.data.media.playing || lyric_scrolling));
         if self.dirty || !self.visible || animated {
             let call_image = self
@@ -791,8 +882,13 @@ impl App {
                 }
             }
         }
-        self.set_interval(if moving || fading || hovering || lyric_scrolling {
-            16
+        let fast = moving || fading || hovering || lyric_scrolling;
+        if fast && !self.fast {
+            self.frame_period = refresh_period(self.hwnd);
+        }
+        self.fast = fast;
+        self.set_interval(if fast {
+            FAST_BACKSTOP_MS
         } else if gaming {
             30
         } else if animated && expanded {
@@ -844,9 +940,14 @@ impl App {
             self.dirty = true;
         }
         if matches!(self.lyrics, lyrics::Lyrics::Synced(_)) {
+            let lead = if self.data.media.app == "Spotify" {
+                SPOTIFY_LYRIC_LEAD_MS
+            } else {
+                0
+            };
             let index = self
                 .lyrics
-                .active_line(self.data.media.position(), self.lyric_offset);
+                .active_line(self.data.media.position(), self.lyric_offset + lead);
             if index != self.lyric_index {
                 self.set_lyric_index(index, now);
             }
@@ -1638,7 +1739,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     app.dirty = true;
                     app.event_until = Instant::now() + EXPAND_TIME;
                 }
-                WM_DISPLAYCHANGE => app.dirty = true,
+                WM_DISPLAYCHANGE => {
+                    app.frame_period = refresh_period(app.hwnd);
+                    app.dirty = true;
+                }
                 _ => {}
             }
             return 0;
