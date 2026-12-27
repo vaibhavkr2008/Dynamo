@@ -2797,7 +2797,7 @@ impl View<'_> {
         let pages = devices.len().div_ceil(4);
         let page = self.index.min(pages.saturating_sub(1));
         c.text(
-            "Select a device to pin its charge in the island",
+            "Select a device to pin its charge in Dynamo",
             Rect::new(15.0, Self::HEADER, w - 30.0, 23.0),
             12.0,
             t.muted,

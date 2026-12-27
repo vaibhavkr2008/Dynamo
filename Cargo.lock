@@ -3,8 +3,8 @@
 version = 4
 
 [[package]]
-name = "island"
-version = "0.4.0"
+name = "dynamo"
+version = "1.0.0"
 dependencies = [
  "roxmltree",
  "serde",

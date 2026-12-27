@@ -315,7 +315,7 @@ fn wide(value: &str) -> Vec<u16> {
 fn get(path: &str) -> Result<(u32, Vec<u8>), ()> {
     unsafe {
         let session = handle(WinHttpOpen(
-            wide("Island/0.3.0 (desktop lyrics)").as_ptr(),
+            wide("Dynamo (desktop lyrics)").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             ptr::null(),
             ptr::null(),

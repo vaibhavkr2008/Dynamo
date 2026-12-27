@@ -101,6 +101,8 @@ impl Default for Settings {
 impl Settings {
     pub fn load() -> Self {
         let mut settings = fs::read_to_string(Self::path())
+            // Settings saved before the app was renamed from Island.
+            .or_else(|_| fs::read_to_string(Self::path().with_file_name("..").join("Island/settings.json")))
             .ok()
             .and_then(|data| serde_json::from_str::<Self>(&data).ok())
             .unwrap_or_default();
@@ -112,7 +114,7 @@ impl Settings {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir())
-            .join("Island")
+            .join("Dynamo")
             .join("settings.json")
     }
 

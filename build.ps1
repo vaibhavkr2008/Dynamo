@@ -12,7 +12,7 @@ try {
     if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
         $rustBin = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin'
         if (!(Test-Path (Join-Path $rustBin 'cargo.exe'))) {
-            throw 'Install the stable Rust MSVC toolchain before building Island.'
+            throw 'Install the stable Rust MSVC toolchain before building Dynamo.'
         }
         $env:PATH = "$rustBin;$env:PATH"
     }
@@ -41,8 +41,10 @@ try {
     }
     & cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-    Copy-Item -LiteralPath 'target\release\island.exe' -Destination 'Island.exe' -Force
-    Get-Item -LiteralPath 'Island.exe' | Select-Object FullName, Length
+    Copy-Item -LiteralPath 'target\release\dynamo.exe' -Destination 'Dynamo.exe' -Force
+    # Same program; the setup name is what makes it install.
+    Copy-Item -LiteralPath 'target\release\dynamo.exe' -Destination 'dynamo_setup.exe' -Force
+    Get-Item -LiteralPath 'Dynamo.exe', 'dynamo_setup.exe' | Select-Object FullName, Length
 } finally {
     $env:PATH = $priorPath
     $env:LIB = $priorLib

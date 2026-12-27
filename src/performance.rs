@@ -199,7 +199,7 @@ const PRESENTMON_LICENSE: &str = include_str!("../assets/PresentMon-LICENSE.txt"
 
 fn presentmon_path() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-        .join("Island")
+        .join("Dynamo")
         .join("telemetry");
     fs::create_dir_all(&dir).ok()?;
     let path = dir.join("PresentMon-2.6.1-x64.exe");
@@ -230,7 +230,7 @@ impl PresentCapture {
             return Err(());
         }
         let path = presentmon_path().ok_or(())?;
-        let session = format!("Island-{}-{}", std::process::id(), pid);
+        let session = format!("Dynamo-{}-{}", std::process::id(), pid);
         let mut child = Command::new(&path)
             .args([
                 "--process_id",

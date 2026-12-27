@@ -835,7 +835,13 @@ impl Dialog {
             self.status = Some((format!("Could not save: {error}"), true));
             return;
         }
-        if let Err(error) = crate::startup::set_enabled(candidate.startup_enabled) {
+        // The installed app always starts at sign-in.
+        let startup = if crate::install::is_installed() {
+            Ok(())
+        } else {
+            crate::startup::set_enabled(candidate.startup_enabled)
+        };
+        if let Err(error) = startup {
             let _ = self.saved.save();
             self.status = Some((format!("Startup update failed: {error}"), true));
             return;
@@ -997,7 +1003,7 @@ impl Dialog {
             false,
         );
         c.text(
-            "Island Settings",
+            "Dynamo Settings",
             Rect::new(20.0, 44.0, 152.0, 18.0),
             11.5,
             TEXT_MUTED,
@@ -1534,7 +1540,7 @@ impl Dialog {
         let toggles = [
             (
                 "Follow active monitor",
-                "Keep island on your focused screen",
+                "Keep Dynamo on your focused screen",
                 ToggleId::FollowMonitor,
             ),
             (
@@ -1558,7 +1564,11 @@ impl Dialog {
                 ToggleId::AutoHide,
             ),
         ];
-        for (i, (label, sub, id)) in toggles.into_iter().enumerate() {
+        let installed = crate::install::is_installed();
+        let shown = toggles
+            .into_iter()
+            .filter(|(_, _, id)| !(installed && *id == ToggleId::Startup));
+        for (i, (label, sub, id)) in shown.enumerate() {
             let x = 212.0 + (i % 2) as f32 * 279.0;
             let y = 342.0 + (i / 2) as f32 * 62.0;
             self.draw_toggle_card(
@@ -1740,7 +1750,7 @@ impl Dialog {
             false,
         );
         c.text(
-            "Comma or line separated app names to hide from Island",
+            "Comma or line separated app names to hide from Dynamo",
             Rect::new(228.0, 270.0, 420.0, 18.0),
             11.5,
             TEXT_MUTED,
@@ -2186,7 +2196,7 @@ pub fn choose_shortcut(hwnd: HWND) -> Option<Shortcut> {
     unsafe {
         let mut path = [0u16; 2048];
         let filters = wide("Apps and shortcuts\0*.exe;*.lnk;*.url\0All files\0*.*\0");
-        let title = wide("Add a shortcut to Island");
+        let title = wide("Add a shortcut to Dynamo");
         let mut options: OPENFILENAMEW = mem::zeroed();
         options.lStructSize = mem::size_of::<OPENFILENAMEW>() as u32;
         options.hwndOwner = hwnd;

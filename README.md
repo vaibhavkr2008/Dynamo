@@ -7,10 +7,10 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)
 ![Language](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.4.0-8A2BE2)
+![Version](https://img.shields.io/badge/version-1.0.0-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
-[**Download Island.exe**](Island.exe) · [Screenshots](#%EF%B8%8F-screenshots) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
+[**Download setup**](dynamo_setup.exe) · [Portable](Dynamo.exe) · [Screenshots](#%EF%B8%8F-screenshots) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
 
 </div>
 
@@ -18,16 +18,16 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ## Why Dynamo
 
-Dynamo is a single portable `Island.exe`. It has no installer, no runtime, and no embedded browser. It is written in Rust against the native Windows APIs and draws with GDI+, so it stays small and light on resources.
+Dynamo is a single small program: `dynamo_setup.exe` installs it, and `Dynamo.exe` runs it portable. It needs no runtime and no embedded browser. It is written in Rust against the native Windows APIs and draws with GDI+, so it stays small and light on resources.
 
 ## Quick start
 
-1. [Download `Island.exe`](Island.exe) and run it.
+1. [Download `dynamo_setup.exe`](dynamo_setup.exe) and run it to install, or download [`Dynamo.exe`](Dynamo.exe) to run it portable.
 2. **Hover** the pill at the top of your screen to expand it.
 3. **Right-click** the pill or tray icon for settings or to exit.
 
 > [!TIP]
-> Run `Island.exe --settings` to open preferences directly. Turn on **Start with Windows** to launch Dynamo at sign-in.
+> Run `Dynamo.exe --settings` to open preferences directly.
 
 ## 🖼️ Screenshots
 
@@ -73,6 +73,16 @@ Rendered by Dynamo's own drawing code with sample data.
   <img src="assets/screenshots/feature-gaming.png" alt="Gaming overlay" width="580"><br><b>Gaming overlay</b>
 </p>
 
+## 📦 Installed or portable
+
+| | Installed | Portable |
+| --- | --- | --- |
+| Starts with Windows | Always | Optional |
+| Updates | Checks GitHub every minute when online and installs the latest build on `main` | Manual |
+| Closing it | Uninstall from **Windows Settings → Apps** | **Exit Dynamo** in the right-click menu |
+
+Installing copies Dynamo to `%LOCALAPPDATA%\Programs\Dynamo` for your account only, so it needs no administrator rights. A portable copy can be installed later from its right-click menu.
+
 ## ✨ Features
 
 | | |
@@ -91,7 +101,7 @@ To pin an accessory's battery, click the charge indicator or open **Tools → He
 
 ## 🎨 Settings
 
-A dark, tabbed window with a live preview of the island. Preferences are saved to `%LOCALAPPDATA%\Island\settings.json`.
+A dark, tabbed window with a live preview of the island. Preferences are saved to `%LOCALAPPDATA%\Dynamo\settings.json`.
 
 | Category | Options |
 | --- | --- |
@@ -124,7 +134,7 @@ Click outside to dismiss. The normal island stays hidden over fullscreen games. 
 <summary>How it works and what it needs</summary>
 
 - A native topmost window, for windowed and borderless-fullscreen games.
-- Frame capture uses the embedded official [PresentMon 2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) console executable (MIT), extracted on demand to `%LOCALAPPDATA%\Island\telemetry`.
+- Frame capture uses the embedded official [PresentMon 2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) console executable (MIT), extracted on demand to `%LOCALAPPDATA%\Dynamo\telemetry`.
 - AMD metrics use the installed driver's read-only ADL monitoring API.
 - Exclusive fullscreen and some protected display modes can block desktop overlays. Some processes or machine policies need extra ETW permissions. Readings show only when available.
 
@@ -135,14 +145,15 @@ Click outside to dismiss. The normal island stays hidden over fullscreen games. 
 **Requires** the stable x64 MSVC Rust toolchain and the Windows SDK (Visual Studio Build Tools).
 
 ```powershell
-./build.ps1          # optimized portable Island.exe in the repo root
+./build.ps1          # optimized Dynamo.exe and dynamo_setup.exe in the repo root
 ./build.ps1 -Test    # build and run the regression tests
 ```
 
 ## 🔒 Privacy
 
 - **Notifications** stay on your machine. Dynamo uses the Windows listener when available. Otherwise it reads your local notification history read-only, subject to your Windows privacy settings. Nothing is transmitted.
-- **Lyrics** are the only network lookup. While lyrics are enabled and shown, the current track's title, artist, album, and duration are sent to LRCLIB.
+- **Updates:** the installed app asks GitHub whether `Dynamo.exe` on `main` has changed. The portable app does not.
+- **Lyrics:** while lyrics are enabled and shown, the current track's title, artist, album, and duration are sent to LRCLIB.
 
 <details>
 <summary>Windows integration details and known limits</summary>

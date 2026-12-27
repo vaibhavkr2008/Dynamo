@@ -3,6 +3,7 @@
 mod calls;
 mod config;
 mod drawing;
+mod install;
 mod layout;
 mod lyrics;
 mod notifications;
@@ -10,6 +11,7 @@ mod performance;
 mod settings_window;
 mod startup;
 mod system;
+mod update;
 
 use config::Settings;
 use drawing::Renderer;
@@ -64,6 +66,15 @@ const SPOTIFY_LYRIC_LEAD_MS: i32 = 500;
 
 fn main() {
     unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // The portable menu's "Install Dynamo" runs this from a second process.
+        if std::env::args().any(|arg| arg == "--install") {
+            let _ = install::install();
+            return;
+        }
+        if install::on_launch() {
+            return;
+        }
         let mutex = CreateMutexW(ptr::null(), 0, wide("Local\\IslandNativeOverlay").as_ptr());
         let open_settings = std::env::args().any(|arg| arg == "--settings");
         if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
@@ -76,7 +87,6 @@ fn main() {
             CloseHandle(mutex);
             return;
         }
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let initialized = RoInitialize(RO_INIT_SINGLETHREADED).is_ok();
         let instance = GetModuleHandleW(ptr::null());
         let class = wide(WINDOW_CLASS);
@@ -93,7 +103,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            wide("Island").as_ptr(),
+            wide("Dynamo").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -124,12 +134,16 @@ fn main() {
         run_message_loop(state);
         app.tray(false);
         let _ = app.commands.send(Command::Stop);
+        let restart = app.restart;
         drop(app);
         if initialized {
             RoUninitialize();
         }
         if !mutex.is_null() {
             CloseHandle(mutex);
+        }
+        if restart {
+            let _ = update::relaunch();
         }
     }
 }
@@ -297,6 +311,11 @@ struct App {
     game_opened: Instant,
     picker_open: bool,
     opacity: f32,
+    /// Running from the install folder: starts at sign-in, updates itself, has no Exit.
+    installed: bool,
+    updater: Option<Receiver<std::path::PathBuf>>,
+    staged_update: Option<std::path::PathBuf>,
+    restart: bool,
     /// Notifications without an arrival time that were cleared this session.
     cleared_unknown: Vec<(String, u64)>,
 }
@@ -305,7 +324,10 @@ impl App {
     fn new(hwnd: HWND, renderer: Renderer) -> Self {
         let settings = Settings::load();
         let lyrics_visible = settings.lyrics_enabled && settings.lyrics_show;
-        if settings.startup_enabled {
+        let installed = install::is_installed();
+        if installed {
+            install::refresh();
+        } else if settings.startup_enabled {
             let _ = startup::set_enabled(true);
         }
         let (commands, updates) = system::start(settings.clone());
@@ -380,6 +402,10 @@ impl App {
             game_hidden_pid: None,
             game_opened: now,
             picker_open: false,
+            installed,
+            updater: installed.then(update::start),
+            staged_update: None,
+            restart: false,
             opacity: 255.0,
             cleared_unknown: Vec::new(),
         }
@@ -527,7 +553,35 @@ impl App {
         self.has_snapshot = true;
     }
 
+    /// Swaps in a downloaded update once restarting would not interrupt anything.
+    fn install_update(&mut self) {
+        if let Some(path) = self.updater.as_ref().and_then(|updates| updates.try_recv().ok()) {
+            self.staged_update = Some(path);
+        }
+        let settings_open =
+            unsafe { !FindWindowW(wide("IslandSettingsWindow").as_ptr(), ptr::null()).is_null() };
+        let busy = !self.data.calls.is_empty()
+            || self.timer.active()
+            || self.stopwatch.started.is_some()
+            || self.stopwatch_text != "00:00.0"
+            || self.game_session.is_some()
+            || self.pointer_inside
+            || settings_open;
+        if busy || self.restart {
+            return;
+        }
+        if let Some(path) = self.staged_update.take() {
+            if update::apply(&path).is_ok() {
+                self.restart = true;
+                unsafe {
+                    PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+        }
+    }
+
     fn tick(&mut self) {
+        self.install_update();
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
@@ -1438,7 +1492,7 @@ impl App {
             for (dest, value) in icon
                 .szTip
                 .iter_mut()
-                .zip("Island · Right-click for settings".encode_utf16())
+                .zip("Dynamo · Right-click for settings".encode_utf16())
             {
                 *dest = value;
             }
@@ -1463,7 +1517,7 @@ impl App {
         unsafe {
             KillTimer(self.hwnd, TICK);
             let menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, 1, wide("Expand Island").as_ptr());
+            AppendMenuW(menu, MF_STRING, 1, wide("Expand Dynamo").as_ptr());
             AppendMenuW(menu, MF_STRING, 2, wide("Settings").as_ptr());
             if self.settings.lyrics_enabled {
                 AppendMenuW(
@@ -1473,8 +1527,12 @@ impl App {
                     wide("Show lyrics").as_ptr(),
                 );
             }
-            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-            AppendMenuW(menu, MF_STRING, 3, wide("Exit Island").as_ptr());
+            // The installed app stays until it is uninstalled; only the portable one can exit.
+            if !self.installed {
+                AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                AppendMenuW(menu, MF_STRING, 5, wide("Install Dynamo").as_ptr());
+                AppendMenuW(menu, MF_STRING, 3, wide("Exit Dynamo").as_ptr());
+            }
             let mut cursor: POINT = mem::zeroed();
             GetCursorPos(&mut cursor);
             SetForegroundWindow(self.hwnd);
@@ -1497,6 +1555,11 @@ impl App {
                 4 => self.action(Action::ToggleLyrics, 0.0),
                 3 => {
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                }
+                5 => {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--install").spawn();
+                    }
                 }
                 _ => {}
             }
