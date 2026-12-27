@@ -381,11 +381,15 @@ impl Dialog {
             0,
             name.as_ptr(),
         );
+        // Creating an edit with text raises EN_CHANGE, which must not count as the user
+        // typing a colour (that would switch the theme to Custom on every open).
+        self.updating_edits = true;
         self.create_edit(hwnd, ID_ACCENT, &self.settings.custom_accent, false);
         self.create_edit(hwnd, ID_BG, &self.settings.custom_background, false);
         self.create_edit(hwnd, ID_FILTER, &self.settings.notification_blocklist, true);
         self.create_edit(hwnd, ID_PIN_NAME, "", false);
         self.create_edit(hwnd, ID_PIN_TARGET, "", false);
+        self.updating_edits = false;
         self.layout_edits(hwnd);
     }
 
