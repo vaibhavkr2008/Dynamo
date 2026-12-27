@@ -47,7 +47,7 @@ const COLOR_DANGER: u32 = 0xffef697c;
 const EDIT_BG_COLORREF: u32 = 0x001e140f;
 const EDIT_TEXT_COLORREF: u32 = 0x00faf4ee;
 
-const THEMES: [&str; 4] = ["OLED", "Shorekeeper", "Red Rose", "Custom"];
+const THEMES: [&str; 5] = ["OLED", "Shorekeeper", "Red Rose", "Genshin", "Custom"];
 const MOTION_STYLES: [(&str, &str); 3] = [
     ("Spring", "Lively bounce"),
     ("Smooth", "Silky ease"),
@@ -1260,7 +1260,7 @@ impl Dialog {
             true,
             false,
         );
-        let cw = (548.0 - 24.0) / 4.0;
+        let cw = (548.0 - 8.0 * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
         for (i, theme_name) in THEMES.iter().enumerate() {
             let rect = Rect::new(212.0 + i as f32 * (cw + 8.0), 192.0, cw, 64.0);
             let active = self.settings.theme == *theme_name;
@@ -1375,7 +1375,7 @@ impl Dialog {
             hits,
             Rect::new(212.0, 348.0, 548.0, 48.0),
             "Live animated gradients",
-            Some("Subtle shifting colors on Shorekeeper, Red Rose & Custom themes"),
+            Some("Subtle shifting colors on every theme except OLED"),
             ToggleId::LiveGradient,
             accent,
         );

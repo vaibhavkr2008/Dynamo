@@ -50,6 +50,7 @@ pub struct Renderer {
     font: *mut GpFontFamily,
     semibold: *mut GpFontFamily,
     symbols: *mut GpFontFamily,
+    serif: *mut GpFontFamily,
     art: Option<Artwork>,
     avatar: Option<Artwork>,
     avatar_source: String,
@@ -130,6 +131,8 @@ pub enum Face {
     Regular,
     Semibold,
     Symbols,
+    Serif,
+    SerifBold,
 }
 
 struct Artwork {
@@ -214,8 +217,10 @@ impl Renderer {
             if symbols.is_null() {
                 symbols = family("Segoe MDL2 Assets");
             }
+            let serif = family("Cambria");
             Some(Self {
                 token,
+                serif,
                 font,
                 semibold,
                 symbols,
@@ -350,6 +355,8 @@ impl Renderer {
             font: self.font,
             semibold: self.semibold,
             symbols: self.symbols,
+            serif: self.serif,
+            ornate: Cell::new(false),
             cover: self
                 .art
                 .as_ref()
@@ -394,7 +401,7 @@ impl Drop for Renderer {
             for (_, font) in self.fonts.get_mut().drain() {
                 GdipDeleteFont(font);
             }
-            for family in [self.font, self.semibold, self.symbols] {
+            for family in [self.font, self.semibold, self.symbols, self.serif] {
                 if !family.is_null() {
                     GdipDeleteFontFamily(family);
                 }
@@ -409,6 +416,9 @@ pub struct Canvas<'a> {
     font: *mut GpFontFamily,
     semibold: *mut GpFontFamily,
     symbols: *mut GpFontFamily,
+    serif: *mut GpFontFamily,
+    /// Set while drawing an ornate theme so text uses the serif face.
+    ornate: Cell<bool>,
     cover: *mut GpBitmap,
     blur: *mut GpBitmap,
     image: *mut GpBitmap,
@@ -567,13 +577,24 @@ impl Canvas<'_> {
         }
     }
 
+    pub fn set_ornate(&self, ornate: bool) {
+        self.ornate.set(ornate);
+    }
+
     unsafe fn font_for(&self, size: f32, face: Face) -> *mut GpFont {
+        let face = match face {
+            Face::Regular if self.ornate.get() && !self.serif.is_null() => Face::Serif,
+            Face::Semibold if self.ornate.get() && !self.serif.is_null() => Face::SerifBold,
+            other => other,
+        };
         let key = ((size * 10.0).round() as i32, face);
         *self.fonts.borrow_mut().entry(key).or_insert_with(|| {
             let (family, style) = match face {
                 Face::Semibold if !self.semibold.is_null() => (self.semibold, FontStyleRegular),
                 Face::Semibold => (self.font, FontStyleBold),
                 Face::Symbols if !self.symbols.is_null() => (self.symbols, FontStyleRegular),
+                Face::Serif => (self.serif, FontStyleRegular),
+                Face::SerifBold => (self.serif, FontStyleBold),
                 _ => (self.font, FontStyleRegular),
             };
             let mut font = ptr::null_mut();
@@ -673,6 +694,23 @@ impl Canvas<'_> {
         }
     }
 
+    /// Outline of an ellipse centred on (`x`, `y`), tilted by `angle` degrees.
+    pub fn ring(&self, x: f32, y: f32, rx: f32, ry: f32, angle: f32, width: f32, color: u32) {
+        let color = self.color(color);
+        unsafe {
+            let mut pen = ptr::null_mut();
+            if GdipCreatePen1(color, width, UnitPixel, &mut pen) == 0 {
+                let mut saved = 0;
+                GdipSaveGraphics(self.graphics, &mut saved);
+                GdipTranslateWorldTransform(self.graphics, x, y, MatrixOrderPrepend);
+                GdipRotateWorldTransform(self.graphics, angle, MatrixOrderPrepend);
+                GdipDrawEllipse(self.graphics, pen, -rx, -ry, rx * 2.0, ry * 2.0);
+                GdipRestoreGraphics(self.graphics, saved);
+                GdipDeletePen(pen);
+            }
+        }
+    }
+
     pub fn dashed(&self, rect: Rect, radius: f32, color: u32) {
         let color = self.color(color);
         unsafe {
@@ -691,15 +729,19 @@ impl Canvas<'_> {
     }
 
     pub fn triangle(&self, points: [(f32, f32); 3], fill: u32) {
+        self.polygon(&points, fill);
+    }
+
+    pub fn polygon(&self, points: &[(f32, f32)], fill: u32) {
         let fill = self.color(fill);
-        let points = points.map(|(x, y)| PointF { X: x, Y: y });
+        let points: Vec<PointF> = points.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
         unsafe {
             let brush = solid(fill);
             GdipFillPolygon(
                 self.graphics,
                 brush.cast(),
                 points.as_ptr(),
-                3,
+                points.len() as i32,
                 FillModeAlternate,
             );
             GdipDeleteBrush(brush.cast());

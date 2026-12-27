@@ -185,6 +185,8 @@ pub struct Theme {
     pub positive: u32,
     pub danger: u32,
     pub gradient: Option<[u32; 3]>,
+    /// Gilded frames, star accents and serif type.
+    pub ornate: bool,
 }
 
 impl Theme {
@@ -195,6 +197,9 @@ impl Theme {
             ),
             "Red Rose" => (
                 0xff13080c, 0xff29151e, 0xff542739, 0xffffeff2, 0xffc4a0ad, 0xfff28aa3,
+            ),
+            "Genshin" => (
+                0xff1b2334, 0xff2b364b, 0xff867a5c, 0xffefe6cf, 0xffc0b69d, 0xffd9c08c,
             ),
             "Custom" => {
                 let background = parse_color(&settings.custom_background).unwrap_or(0xff070b11);
@@ -220,6 +225,7 @@ impl Theme {
         let gradient = match settings.theme.as_str() {
             "Shorekeeper" => Some([0xff071227, 0xff175d83, 0xff37366f]),
             "Red Rose" => Some([0xff200710, 0xff8a2648, 0xff44213f]),
+            "Genshin" => Some([0xff151c2d, 0xff2c3852, 0xff192031]),
             "Custom" => Some([background, mix(background, accent, 22), background]),
             _ => None,
         };
@@ -233,6 +239,7 @@ impl Theme {
             positive: 0xff69d5a1,
             danger: 0xffef697c,
             gradient,
+            ornate: settings.theme == "Genshin",
         }
     }
 }

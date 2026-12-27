@@ -265,6 +265,7 @@ impl View<'_> {
 
     pub fn draw(&self, c: &Canvas, w: f32, h: f32, interactive: bool) -> Vec<Hit> {
         let t = Theme::from_settings(self.settings);
+        c.set_ornate(t.ornate);
         let progress = self.expand_progress.clamp(0.0, 1.0);
         let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
             21.0
@@ -563,6 +564,10 @@ impl View<'_> {
             true,
             false,
         );
+        if t.ornate && self.data.calls.is_empty() {
+            let end = 29.0 + c.measure(label, 16.5, true);
+            sparkle(c, end + 14.0, 23.5, 6.5, t.accent);
+        }
         if !self.data.calls.is_empty() {
             hits.push(Hit {
                 rect: Rect::new(8.0, 6.0, 132.0, 32.0),
@@ -586,7 +591,7 @@ impl View<'_> {
             let color = if device.percent < 25 { t.danger } else { t.text };
             c.text_left(&text, right, 9.0, 30.0, 13.0, color, true);
             right -= 24.0;
-            device_icon(c, device, right, 16.0, t.text);
+            device_icon(c, device, right, 16.0, if t.ornate { t.accent } else { t.text });
             hits.push(Hit {
                 rect: Rect::new(right - 4.0, 8.0, tw + 32.0, 32.0),
                 action: Action::Page(Page::Bluetooth),
@@ -594,7 +599,12 @@ impl View<'_> {
         }
         let gear = Rect::new(w - 37.0, 10.0, 27.0, 27.0);
         self.pill(c, t, gear, false);
-        c.icon('\u{e713}', gear, 14.0, t.text);
+        c.icon(
+            '\u{e713}',
+            gear,
+            if t.ornate { 17.0 } else { 14.0 },
+            if t.ornate { t.accent } else { t.text },
+        );
         hits.push(Hit {
             rect: gear,
             action: Action::Settings,
@@ -614,12 +624,20 @@ impl View<'_> {
             Some(with_alpha(t.text, 14)),
         );
         let indicator_x = 13.0 + self.tab_pos.clamp(0.0, 3.0) * tabw;
-        c.rounded(
-            Rect::new(indicator_x, 51.0, tabw - 3.0, 31.0),
-            15.5,
-            with_alpha(t.text, 30),
-            Some(with_alpha(t.text, 34)),
-        );
+        let indicator = Rect::new(indicator_x, 51.0, tabw - 3.0, 31.0);
+        if t.ornate {
+            c.rounded(indicator, 9.0, t.accent, Some(t.text));
+            let middle = indicator.y + indicator.h / 2.0;
+            laurel(c, indicator.x + 13.0, middle, 1.0, t.card);
+            laurel(c, indicator.x + indicator.w - 13.0, middle, -1.0, t.card);
+        } else {
+            c.rounded(
+                indicator,
+                15.5,
+                with_alpha(t.text, 30),
+                Some(with_alpha(t.text, 34)),
+            );
+        }
         for (i, (page, label)) in tabs.into_iter().enumerate() {
             let active = self.page == page
                 || (page == Page::Now && self.page == Page::Outputs)
@@ -634,7 +652,9 @@ impl View<'_> {
                     None,
                 );
             }
-            let color = if active {
+            let color = if active && t.ornate {
+                t.background
+            } else if active {
                 t.text
             } else {
                 with_alpha(t.text, 215)
@@ -646,8 +666,13 @@ impl View<'_> {
                 let x = rect.x + (rect.w - label_w - 6.0 - badge_w) / 2.0;
                 c.text_left(label, x, rect.y, rect.h, 13.0, color, active);
                 let badge = Rect::new(x + label_w + 6.0, rect.y + 7.0, badge_w, 17.0);
-                c.rounded(badge, 8.5, with_alpha(t.text, 30), None);
-                c.text(&count, badge, 11.0, t.text, true, true);
+                let (fill, ink) = if t.ornate {
+                    (0xfff0c470, t.background)
+                } else {
+                    (with_alpha(t.text, 30), t.text)
+                };
+                c.rounded(badge, 8.5, fill, None);
+                c.text(&count, badge, 11.0, ink, true, true);
             } else {
                 c.text(label, rect, 13.0, color, active, true);
             }
@@ -740,16 +765,36 @@ impl View<'_> {
     fn player(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
         let card = Rect::new(10.0, y, w - 20.0, 152.0);
         Self::card(c, t, card);
-        c.backdrop(card, 16.0, with_alpha(t.card, 168));
+        c.backdrop(card, 16.0, with_alpha(t.card, if t.ornate { 225 } else { 168 }));
+        if t.ornate {
+            corners(c, card, with_alpha(t.accent, 170));
+        }
 
         let track = &self.data.media;
         let available = !track.title.is_empty();
-        c.cover(
-            Rect::new(24.0, y + 13.0, 90.0, 90.0),
-            9.0,
-            with_alpha(t.text, 24),
-            t.muted,
-        );
+        if t.ornate {
+            constellation(c, w - 100.0, y + 16.0, t.accent);
+            let (cx, cy) = (69.0, y + 57.0);
+            c.cover(
+                Rect::new(cx - 37.0, cy - 37.0, 74.0, 74.0),
+                37.0,
+                with_alpha(t.text, 24),
+                t.muted,
+            );
+            c.ring(cx, cy, 39.0, 39.0, 0.0, 2.0, t.accent);
+            c.ring(cx, cy, 43.0, 43.0, 0.0, 0.8, with_alpha(t.accent, 150));
+            c.ring(cx, cy, 47.0, 22.0, -38.0, 0.9, with_alpha(t.accent, 170));
+            for (dx, dy, size) in [(-32.0, -30.0, 4.0), (39.0, -37.0, 4.5), (33.0, 31.0, 5.0), (-40.0, 33.0, 3.5)] {
+                sparkle(c, cx + dx, cy + dy, size, t.text);
+            }
+        } else {
+            c.cover(
+                Rect::new(24.0, y + 13.0, 90.0, 90.0),
+                9.0,
+                with_alpha(t.text, 24),
+                t.muted,
+            );
+        }
         c.text(
             if available {
                 &track.title
@@ -758,7 +803,7 @@ impl View<'_> {
             },
             Rect::new(126.0, y + 13.0, w - 150.0, 27.0),
             17.5,
-            t.text,
+            if t.ornate { t.accent } else { t.text },
             true,
             false,
         );
@@ -816,7 +861,11 @@ impl View<'_> {
                     with_alpha(t.text, (28.0 * hover).round() as u32),
                 );
             }
-            c.skip(x, center, forward, t.text);
+            if t.ornate {
+                c.ring(x, center, 15.0, 15.0, 0.0, 1.4, t.accent);
+                c.ring(x, center, 12.0, 12.0, 0.0, 0.7, with_alpha(t.accent, 110));
+            }
+            c.skip(x, center, forward, if t.ornate { t.accent } else { t.text });
             hits.push(Hit {
                 rect,
                 action: Action::Command(command),
@@ -824,12 +873,23 @@ impl View<'_> {
         }
         let play = Rect::new(162.0, center - 18.0, 36.0, 36.0);
         let grow = 1.5 * self.hover_weight(play);
-        c.circle(
-            play.x - grow,
-            play.y - grow,
-            play.w + grow * 2.0,
-            t.text,
-        );
+        if t.ornate {
+            for i in 0..6 {
+                let d = 52.0 - i as f32 * 3.0;
+                c.circle(180.0 - d / 2.0, center - d / 2.0, d, 0x12ffd98a);
+            }
+            sparkle(c, 180.0, center, 24.5, t.accent);
+            c.circle(play.x + 2.0 - grow, play.y + 2.0 - grow, play.w - 4.0 + grow * 2.0, t.accent);
+            c.ring(180.0, center, 19.0, 19.0, 0.0, 1.0, t.text);
+            sparkle(c, 180.0, center, 16.0, 0x90fff6da);
+        } else {
+            c.circle(
+                play.x - grow,
+                play.y - grow,
+                play.w + grow * 2.0,
+                t.text,
+            );
+        }
         if track.playing {
             for x in [175.0, 181.5] {
                 c.rounded(Rect::new(x, center - 7.0, 3.5, 14.0), 1.2, t.background, None);
@@ -938,11 +998,16 @@ impl View<'_> {
             c.rounded(
                 Rect::new(r.x, middle - bar / 2.0, (r.w * ratio).max(bar), bar),
                 bar / 2.0,
-                t.text,
+                if t.ornate { t.accent } else { t.text },
                 None,
             );
         }
-        if knob {
+        if knob && t.ornate {
+            let x = r.x + 5.5 + (r.w - 11.0) * ratio;
+            c.circle(x - 6.0, middle - 6.0, 12.0, 0x40a8d8ff);
+            sparkle(c, x, middle, 9.0 + 2.0 * hover, 0xffbfe4ff);
+            sparkle(c, x, middle, 5.0, 0xffffffff);
+        } else if knob {
             let size = 11.0 + 2.0 * hover;
             let x = r.x + (r.w - size) * ratio;
             c.circle(x - 1.5, middle - size / 2.0 - 1.5, size + 3.0, with_alpha(t.text, 60));
@@ -953,9 +1018,12 @@ impl View<'_> {
     fn volume(&self, c: &Canvas, t: Theme, w: f32, y: f32, hits: &mut Vec<Hit>) {
         Self::card(c, t, Rect::new(10.0, y, w - 20.0, 80.0));
         let volume = self.data.audio.volume.unwrap_or(0);
+        if t.ornate {
+            lyre(c, 29.0, y + 22.5, t.accent);
+        }
         c.text(
             &format!("Volume {volume}%"),
-            Rect::new(21.0, y + 9.0, 104.0, 27.0),
+            Rect::new(if t.ornate { 39.0 } else { 21.0 }, y + 9.0, 104.0, 27.0),
             13.5,
             t.text,
             true,
@@ -966,9 +1034,21 @@ impl View<'_> {
         } else {
             &self.data.audio.output.name
         };
-        let picker = Rect::new(126.0, y + 10.0, w - 150.0, 25.0);
-        self.pill(c, t, picker, false);
-        c.headphones(picker.x + 10.0, picker.y + 5.0, t.text);
+        let shift = if t.ornate { 16.0 } else { 0.0 };
+        let picker = Rect::new(126.0 + shift, y + 10.0, w - 150.0 - shift, 25.0);
+        let ink = if t.ornate { t.background } else { t.text };
+        if t.ornate {
+            c.rounded(picker, 6.0, t.accent, Some(t.text));
+            c.rounded(
+                Rect::new(picker.x + 3.0, picker.y + 3.0, picker.w - 6.0, picker.h - 6.0),
+                4.0,
+                0,
+                Some(with_alpha(t.background, 70)),
+            );
+        } else {
+            self.pill(c, t, picker, false);
+        }
+        c.headphones(picker.x + 10.0, picker.y + 5.0, ink);
         // Shrink long device names a little before falling back to an ellipsis.
         let name_w = picker.w - 51.0;
         let size = (11.5 * name_w / (c.measure(output, 11.5, false) + 5.0)).clamp(10.0, 11.5);
@@ -976,7 +1056,7 @@ impl View<'_> {
             output,
             Rect::new(picker.x + 30.0, picker.y, name_w, picker.h),
             size,
-            t.text,
+            ink,
             false,
             false,
         );
@@ -984,7 +1064,7 @@ impl View<'_> {
             '\u{e70d}',
             Rect::new(picker.x + picker.w - 22.0, picker.y, 14.0, picker.h),
             9.0,
-            t.text,
+            ink,
         );
         hits.push(Hit {
             rect: picker,
@@ -996,7 +1076,7 @@ impl View<'_> {
             '\u{e767}',
             Rect::new(23.0, row - 11.0, 22.0, 22.0),
             15.0,
-            t.text,
+            if t.ornate { t.accent } else { t.text },
         );
         let slider = Rect::new(52.0, row - 15.0, w - 120.0, 30.0);
         Self::slider(
@@ -1019,6 +1099,8 @@ impl View<'_> {
             13.0,
             if self.data.audio.muted {
                 t.danger
+            } else if t.ornate {
+                t.accent
             } else {
                 t.text
             },
@@ -2195,6 +2277,72 @@ fn inbox_art(c: &Canvas, x: f32, y: f32) {
     c.circle(x + 7.0, y - 30.0, 18.0, 0xff9bd8f8);
     c.line(x + 12.0, y - 21.0, x + 15.0, y - 18.0, 1.8, 0xff14222c);
     c.line(x + 15.0, y - 18.0, x + 20.0, y - 24.0, 1.8, 0xff14222c);
+}
+
+/// Four-pointed star.
+fn sparkle(c: &Canvas, x: f32, y: f32, r: f32, color: u32) {
+    let n = r * 0.2;
+    c.polygon(
+        &[
+            (x, y - r),
+            (x + n, y - n),
+            (x + r, y),
+            (x + n, y + n),
+            (x, y + r),
+            (x - n, y + n),
+            (x - r, y),
+            (x - n, y - n),
+        ],
+        color,
+    );
+}
+
+/// Filigree brackets and stars in the four corners of a card.
+fn corners(c: &Canvas, r: Rect, color: u32) {
+    for (x, sx) in [(r.x + 6.0, 1.0), (r.x + r.w - 6.0, -1.0)] {
+        for (y, sy) in [(r.y + 6.0, 1.0), (r.y + r.h - 6.0, -1.0)] {
+            sparkle(c, x, y, 4.0, color);
+            c.line(x + sx * 6.0, y, x + sx * 30.0, y, 0.8, color);
+            c.line(x, y + sy * 6.0, x, y + sy * 18.0, 0.8, color);
+            c.line(x + sx * 3.5, y + sy * 3.5, x + sx * 8.0, y + sy * 3.5, 0.8, color);
+            c.line(x + sx * 3.5, y + sy * 3.5, x + sx * 3.5, y + sy * 8.0, 0.8, color);
+            sparkle(c, x + sx * 34.0, y, 2.2, color);
+        }
+    }
+}
+
+fn constellation(c: &Canvas, x: f32, y: f32, color: u32) {
+    let stars = [(6.0, 33.0), (22.0, 18.0), (41.0, 24.0), (61.0, 14.0), (55.0, 39.0), (18.0, 47.0)];
+    for (a, b) in [(0, 1), (1, 2), (2, 4), (4, 3), (0, 5)] {
+        let (from, to) = (stars[a], stars[b]);
+        c.line(x + from.0, y + from.1, x + to.0, y + to.1, 0.7, with_alpha(color, 90));
+    }
+    for (sx, sy) in stars {
+        sparkle(c, x + sx, y + sy, 3.5, with_alpha(color, 210));
+    }
+}
+
+/// A small sprig curving up from the bottom; `side` mirrors it.
+fn laurel(c: &Canvas, x: f32, y: f32, side: f32, color: u32) {
+    let color = with_alpha(color, 120);
+    c.line(x - 3.0 * side, y - 8.0, x - 4.0 * side, y + 1.0, 0.8, color);
+    c.line(x - 4.0 * side, y + 1.0, x + 3.0 * side, y + 9.0, 0.8, color);
+    for (lx, ly) in [(-3.0, -8.0), (-4.0, -3.0), (-3.0, 2.0), (0.0, 6.0)] {
+        c.line(x + lx * side, y + ly, x + (lx - 3.0) * side, y + ly - 3.0, 2.0, color);
+        c.line(x + lx * side, y + ly, x + (lx + 3.5) * side, y + ly - 2.5, 2.0, color);
+    }
+}
+
+fn lyre(c: &Canvas, x: f32, y: f32, color: u32) {
+    c.line(x - 6.0, y - 8.0, x - 5.0, y + 2.0, 1.6, color);
+    c.line(x + 6.0, y - 8.0, x + 5.0, y + 2.0, 1.6, color);
+    c.arc(x, y + 1.0, 5.2, 0.0, 180.0, 1.6, color);
+    c.line(x - 5.0, y - 4.0, x + 5.0, y - 4.0, 1.0, color);
+    for dx in [-2.0, 0.0, 2.0] {
+        c.line(x + dx, y - 4.0, x + dx, y + 5.0, 0.7, color);
+    }
+    c.line(x - 4.0, y + 9.0, x + 4.0, y + 9.0, 1.6, color);
+    c.line(x, y + 6.0, x, y + 9.0, 1.6, color);
 }
 
 fn media_time(ms: u64) -> String {
