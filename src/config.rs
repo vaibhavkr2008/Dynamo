@@ -21,6 +21,8 @@ pub struct Settings {
     pub gaming_overlay: bool,
     pub follow_monitor: bool,
     pub hide_fullscreen: bool,
+    /// Fade the island away when idle; touching the top screen edge brings it back.
+    pub auto_hide: bool,
     pub expand_on_event: bool,
     pub notifications: bool,
     pub notification_blocklist: String,
@@ -64,6 +66,7 @@ impl Default for Settings {
             gaming_overlay: true,
             follow_monitor: true,
             hide_fullscreen: true,
+            auto_hide: false,
             expand_on_event: true,
             notifications: true,
             notification_blocklist: String::new(),
@@ -187,6 +190,10 @@ pub struct Theme {
     pub gradient: Option<[u32; 3]>,
     /// Gilded frames, star accents and serif type.
     pub ornate: bool,
+    /// Butterflies, waveforms and crystal slider knobs.
+    pub wave: bool,
+    /// Brass, rope and ship's-wheel trimmings.
+    pub pirate: bool,
 }
 
 impl Theme {
@@ -200,6 +207,12 @@ impl Theme {
             ),
             "Genshin" => (
                 0xff1b2334, 0xff2b364b, 0xff867a5c, 0xffefe6cf, 0xffc0b69d, 0xffd9c08c,
+            ),
+            "WuWa" => (
+                0xff0b1220, 0xff1a2438, 0xff4a6a8a, 0xffeef4ff, 0xffa5b4cc, 0xff6fe3f2,
+            ),
+            "One Piece" => (
+                0xff15202e, 0xff22344a, 0xffb08d4f, 0xfff3e6c4, 0xffbcb199, 0xffe3bf6e,
             ),
             "Custom" => {
                 let background = parse_color(&settings.custom_background).unwrap_or(0xff070b11);
@@ -226,6 +239,8 @@ impl Theme {
             "Shorekeeper" => Some([0xff071227, 0xff175d83, 0xff37366f]),
             "Red Rose" => Some([0xff200710, 0xff8a2648, 0xff44213f]),
             "Genshin" => Some([0xff151c2d, 0xff2c3852, 0xff192031]),
+            "WuWa" => Some([0xff0a1120, 0xff16283f, 0xff161432]),
+            "One Piece" => Some([0xff121b28, 0xff1f2f42, 0xff141d29]),
             "Custom" => Some([background, mix(background, accent, 22), background]),
             _ => None,
         };
@@ -240,6 +255,8 @@ impl Theme {
             danger: 0xffef697c,
             gradient,
             ornate: settings.theme == "Genshin",
+            wave: settings.theme == "WuWa",
+            pirate: settings.theme == "One Piece",
         }
     }
 }

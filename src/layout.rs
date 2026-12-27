@@ -265,7 +265,7 @@ impl View<'_> {
 
     pub fn draw(&self, c: &Canvas, w: f32, h: f32, interactive: bool) -> Vec<Hit> {
         let t = Theme::from_settings(self.settings);
-        c.set_ornate(t.ornate);
+        c.set_ornate(t.ornate || t.pirate);
         let progress = self.expand_progress.clamp(0.0, 1.0);
         let target_radius = if self.lyrics_visible && self.settings.lyrics_layout == "Rectangle" {
             21.0
@@ -289,6 +289,10 @@ impl View<'_> {
             );
         } else {
             c.rounded(r, radius, t.background, Some(t.border));
+        }
+        if t.pirate && progress > 0.5 {
+            c.rounded_stroke(Rect::new(2.5, 2.5, w - 5.0, h - 5.0), radius - 2.0, 0, Some((0xff4a3220, 4.0)));
+            c.rounded(Rect::new(5.0, 5.0, w - 10.0, h - 10.0), radius - 4.0, 0, Some(with_alpha(t.accent, 110)));
         }
         let mut hits = Vec::new();
         let clip_rect = Rect::new(1.5, 1.5, (w - 3.0).max(1.0), (h - 3.0).max(1.0));
@@ -554,8 +558,12 @@ impl View<'_> {
         } else {
             t.positive
         };
-        c.circle(13.0, 18.5, 11.0, with_alpha(dot, 60));
-        c.circle(16.0, 21.5, 5.0, dot);
+        if t.pirate && self.data.calls.is_empty() {
+            wheel(c, 18.0, 23.5, 6.5, t.accent);
+        } else {
+            c.circle(13.0, 18.5, 11.0, with_alpha(dot, 60));
+            c.circle(16.0, 21.5, 5.0, dot);
+        }
         c.text(
             label,
             Rect::new(29.0, 8.0, 116.0, 31.0),
@@ -567,6 +575,10 @@ impl View<'_> {
         if t.ornate && self.data.calls.is_empty() {
             let end = 29.0 + c.measure(label, 16.5, true);
             sparkle(c, end + 14.0, 23.5, 6.5, t.accent);
+        }
+        if t.wave && self.data.calls.is_empty() {
+            let end = 29.0 + c.measure(label, 16.5, true);
+            wave_bars(c, end + 9.0, 23.5, t.accent);
         }
         if !self.data.calls.is_empty() {
             hits.push(Hit {
@@ -598,13 +610,22 @@ impl View<'_> {
             });
         }
         let gear = Rect::new(w - 37.0, 10.0, 27.0, 27.0);
-        self.pill(c, t, gear, false);
-        c.icon(
-            '\u{e713}',
-            gear,
-            if t.ornate { 17.0 } else { 14.0 },
-            if t.ornate { t.accent } else { t.text },
-        );
+        if !t.pirate {
+            self.pill(c, t, gear, false);
+        }
+        if t.wave {
+            c.ring(gear.x + 13.5, gear.y + 13.5, 14.5, 14.5, 0.0, 1.0, with_alpha(t.accent, 150));
+        }
+        if t.pirate {
+            compass(c, gear.x + 13.5, gear.y + 13.5, 14.0, t.accent);
+        } else {
+            c.icon(
+                '\u{e713}',
+                gear,
+                if t.ornate { 17.0 } else { 14.0 },
+                if t.ornate { t.accent } else { t.text },
+            );
+        }
         hits.push(Hit {
             rect: gear,
             action: Action::Settings,
@@ -630,6 +651,16 @@ impl View<'_> {
             let middle = indicator.y + indicator.h / 2.0;
             laurel(c, indicator.x + 13.0, middle, 1.0, t.card);
             laurel(c, indicator.x + indicator.w - 13.0, middle, -1.0, t.card);
+        } else if t.pirate {
+            let (l, r, top, bottom) = (indicator.x, indicator.x + indicator.w, indicator.y, indicator.y + indicator.h);
+            let middle = top + indicator.h / 2.0;
+            c.polygon(&[(l - 4.0, top + 2.0), (r + 2.0, top), (r - 5.0, middle), (r + 2.0, bottom), (l - 4.0, bottom - 2.0), (l + 3.0, middle)], t.accent);
+            c.line(l + 4.0, top + 3.5, r - 6.0, top + 2.5, 0.8, t.background);
+            c.line(l + 4.0, bottom - 3.5, r - 6.0, bottom - 2.5, 0.8, t.background);
+            anchor(c, r - 11.0, middle, 8.0, t.background);
+        } else if t.wave {
+            c.rounded(indicator, 10.0, with_alpha(t.accent, 48), Some(t.accent));
+            butterfly(c, indicator.x + indicator.w - 12.0, indicator.y + 13.0, 7.0, t.accent);
         } else {
             c.rounded(
                 indicator,
@@ -652,7 +683,7 @@ impl View<'_> {
                     None,
                 );
             }
-            let color = if active && t.ornate {
+            let color = if active && (t.ornate || t.pirate) {
                 t.background
             } else if active {
                 t.text
@@ -668,6 +699,10 @@ impl View<'_> {
                 let badge = Rect::new(x + label_w + 6.0, rect.y + 7.0, badge_w, 17.0);
                 let (fill, ink) = if t.ornate {
                     (0xfff0c470, t.background)
+                } else if t.pirate {
+                    (0xff9c2f2a, t.text)
+                } else if t.wave {
+                    (0xff6a5fd0, t.text)
                 } else {
                     (with_alpha(t.text, 30), t.text)
                 };
@@ -769,6 +804,16 @@ impl View<'_> {
         if t.ornate {
             corners(c, card, with_alpha(t.accent, 170));
         }
+        if t.wave {
+            corners(c, card, with_alpha(t.accent, 80));
+        }
+        if t.pirate {
+            brackets(c, card, t.accent);
+            if w >= 370.0 {
+                sea(c, w - 118.0, y + 58.0, 92.0, with_alpha(t.accent, 70));
+            }
+            sea(c, 66.0, y + 139.0, 70.0, with_alpha(t.accent, 55));
+        }
 
         let track = &self.data.media;
         let available = !track.title.is_empty();
@@ -787,6 +832,35 @@ impl View<'_> {
             for (dx, dy, size) in [(-32.0, -30.0, 4.0), (39.0, -37.0, 4.5), (33.0, 31.0, 5.0), (-40.0, 33.0, 3.5)] {
                 sparkle(c, cx + dx, cy + dy, size, t.text);
             }
+        } else if t.wave {
+            constellation(c, w - 130.0, y + 6.0, t.accent);
+            butterfly(c, w - 42.0, y + 29.0, 17.0, t.accent);
+            let (cx, cy) = (69.0, y + 57.0);
+            c.cover(
+                Rect::new(cx - 36.0, cy - 36.0, 72.0, 72.0),
+                36.0,
+                with_alpha(t.text, 24),
+                t.muted,
+            );
+            c.ring(cx, cy, 39.0, 39.0, 0.0, 1.6, t.accent);
+            c.ring(cx, cy, 45.0, 45.0, 0.0, 0.7, with_alpha(t.accent, 90));
+            c.ring(cx, cy, 49.0, 24.0, -28.0, 1.0, with_alpha(t.accent, 180));
+            c.ring(cx, cy, 47.0, 30.0, 34.0, 0.7, with_alpha(VIOLET, 170));
+            butterfly(c, 27.0, y + 19.0, 9.0, t.accent);
+            butterfly(c, 108.0, y + 93.0, 7.0, VIOLET);
+            for (dx, dy, size) in [(34.0, -34.0, 4.5), (-38.0, 32.0, 3.5), (47.0, 2.0, 3.0)] {
+                sparkle(c, cx + dx, cy + dy, size, t.text);
+            }
+        } else if t.pirate {
+            let (cx, cy) = (69.0, y + 57.0);
+            compass(c, cx, cy, 52.0, t.accent);
+            c.cover(
+                Rect::new(cx - 37.0, cy - 37.0, 74.0, 74.0),
+                37.0,
+                with_alpha(t.text, 24),
+                t.muted,
+            );
+            c.ring(cx, cy, 39.0, 39.0, 0.0, 3.0, t.accent);
         } else {
             c.cover(
                 Rect::new(24.0, y + 13.0, 90.0, 90.0),
@@ -865,7 +939,22 @@ impl View<'_> {
                 c.ring(x, center, 15.0, 15.0, 0.0, 1.4, t.accent);
                 c.ring(x, center, 12.0, 12.0, 0.0, 0.7, with_alpha(t.accent, 110));
             }
-            c.skip(x, center, forward, if t.ornate { t.accent } else { t.text });
+            if t.wave {
+                let tile = Rect::new(x - 17.0, center - 15.0, 34.0, 30.0);
+                c.rounded(tile, 8.0, with_alpha(t.text, 22), Some(with_alpha(t.text, 50)));
+            }
+            if t.pirate {
+                let tile = Rect::new(x - 20.0, center - 14.0, 40.0, 28.0);
+                c.rounded(tile, 14.0, t.accent, Some(t.text));
+            }
+            let ink = if t.pirate {
+                t.background
+            } else if t.ornate {
+                t.accent
+            } else {
+                t.text
+            };
+            c.skip(x, center, forward, ink);
             hits.push(Hit {
                 rect,
                 action: Action::Command(command),
@@ -882,6 +971,18 @@ impl View<'_> {
             c.circle(play.x + 2.0 - grow, play.y + 2.0 - grow, play.w - 4.0 + grow * 2.0, t.accent);
             c.ring(180.0, center, 19.0, 19.0, 0.0, 1.0, t.text);
             sparkle(c, 180.0, center, 16.0, 0x90fff6da);
+        } else if t.pirate {
+            wheel(c, 180.0, center, 17.0 + grow, t.accent);
+            c.circle(180.0 - 13.0, center - 13.0, 26.0, t.accent);
+            c.ring(180.0, center, 12.0, 12.0, 0.0, 1.0, t.background);
+        } else if t.wave {
+            for i in 0..4 {
+                let d = 50.0 - i as f32 * 3.0;
+                c.circle(180.0 - d / 2.0, center - d / 2.0, d, 0x146fe3f2);
+            }
+            c.circle(play.x - grow, play.y - grow, play.w + grow * 2.0, 0xff17324a);
+            c.ring(180.0, center, 18.0, 18.0, 0.0, 1.8, t.accent);
+            c.ring(180.0, center, 21.5, 21.5, 0.0, 0.7, with_alpha(t.accent, 110));
         } else {
             c.circle(
                 play.x - grow,
@@ -890,7 +991,10 @@ impl View<'_> {
                 t.text,
             );
         }
-        if track.playing {
+        // The resonant theme shows a butterfly while playing and a play arrow when paused.
+        if t.wave && track.playing {
+            butterfly(c, 180.0, center, 11.0, t.text);
+        } else if track.playing {
             for x in [175.0, 181.5] {
                 c.rounded(Rect::new(x, center - 7.0, 3.5, 14.0), 1.2, t.background, None);
             }
@@ -901,7 +1005,7 @@ impl View<'_> {
                     (188.0, center),
                     (176.0, center + 7.5),
                 ],
-                t.background,
+                if t.wave { t.text } else { t.background },
             );
         }
         hits.push(Hit {
@@ -911,18 +1015,34 @@ impl View<'_> {
 
         if self.settings.lyrics_enabled {
             let rect = Rect::new(w - 92.0, center - 13.5, 68.0, 27.0);
-            self.pill(c, t, rect, self.lyrics_visible);
+            let ink = if t.pirate { t.background } else { t.text };
+            if t.pirate {
+                c.rounded(rect, 13.5, t.accent, Some(t.text));
+                if self.lyrics_visible {
+                    c.rounded(Rect::new(rect.x + 3.0, rect.y + 3.0, rect.w - 6.0, rect.h - 6.0), 10.5, 0, Some(t.background));
+                }
+            } else if t.wave {
+                c.rounded(
+                    rect,
+                    8.0,
+                    with_alpha(t.accent, if self.lyrics_visible { 60 } else { 26 }),
+                    Some(with_alpha(t.accent, 170)),
+                );
+                butterfly(c, rect.x + rect.w - 6.0, rect.y + 2.0, 6.0, t.accent);
+            } else {
+                self.pill(c, t, rect, self.lyrics_visible);
+            }
             c.icon(
                 '\u{e720}',
                 Rect::new(rect.x + 9.0, rect.y, 16.0, rect.h),
                 13.0,
-                t.text,
+                ink,
             );
             c.text(
                 "Lyrics",
                 Rect::new(rect.x + 24.0, rect.y, 40.0, rect.h),
                 12.5,
-                t.text,
+                ink,
                 true,
                 true,
             );
@@ -953,6 +1073,9 @@ impl View<'_> {
         } else {
             0.0
         };
+        if t.wave {
+            waveform(c, timeline, t.accent);
+        }
         Self::slider(c, t, timeline, ratio, hover, duration > 0);
         if duration > 0 {
             hits.push(Hit {
@@ -998,11 +1121,23 @@ impl View<'_> {
             c.rounded(
                 Rect::new(r.x, middle - bar / 2.0, (r.w * ratio).max(bar), bar),
                 bar / 2.0,
-                if t.ornate { t.accent } else { t.text },
+                if t.ornate || t.wave || t.pirate { t.accent } else { t.text },
                 None,
             );
         }
-        if knob && t.ornate {
+        if knob && t.pirate {
+            let x = r.x + 8.0 + (r.w - 16.0) * ratio;
+            let radius = 8.0 + hover;
+            c.circle(x - radius, middle - radius, radius * 2.0, t.accent);
+            c.ring(x, middle, radius, radius, 0.0, 1.2, t.text);
+            anchor(c, x, middle, 9.0, t.background);
+        } else if knob && t.wave {
+            let x = r.x + 6.0 + (r.w - 12.0) * ratio;
+            let (rx, ry) = (6.0 + hover, 9.5 + hover);
+            c.circle(x - 8.0, middle - 8.0, 16.0, 0x306fe3f2);
+            c.polygon(&[(x, middle - ry), (x + rx, middle), (x, middle + ry), (x - rx, middle)], 0xffb9c8ff);
+            c.polygon(&[(x, middle - ry), (x, middle + ry), (x - rx, middle)], 0xffc8f6ff);
+        } else if knob && t.ornate {
             let x = r.x + 5.5 + (r.w - 11.0) * ratio;
             c.circle(x - 6.0, middle - 6.0, 12.0, 0x40a8d8ff);
             sparkle(c, x, middle, 9.0 + 2.0 * hover, 0xffbfe4ff);
@@ -1021,9 +1156,12 @@ impl View<'_> {
         if t.ornate {
             lyre(c, 29.0, y + 22.5, t.accent);
         }
+        if t.wave {
+            wave_bars(c, 21.0, y + 22.5, t.accent);
+        }
         c.text(
             &format!("Volume {volume}%"),
-            Rect::new(if t.ornate { 39.0 } else { 21.0 }, y + 9.0, 104.0, 27.0),
+            Rect::new(if t.ornate || t.wave { 39.0 } else { 21.0 }, y + 9.0, 104.0, 27.0),
             13.5,
             t.text,
             true,
@@ -1034,10 +1172,21 @@ impl View<'_> {
         } else {
             &self.data.audio.output.name
         };
-        let shift = if t.ornate { 16.0 } else { 0.0 };
+        let shift = if t.ornate {
+            16.0
+        } else if t.wave {
+            4.0
+        } else {
+            0.0
+        };
         let picker = Rect::new(126.0 + shift, y + 10.0, w - 150.0 - shift, 25.0);
-        let ink = if t.ornate { t.background } else { t.text };
-        if t.ornate {
+        let ink = if t.ornate || t.pirate { t.background } else { t.text };
+        if t.pirate {
+            c.rounded(picker, 4.0, t.accent, Some(t.text));
+            for x in [picker.x + 4.0, picker.x + picker.w - 7.0] {
+                c.circle(x, picker.y + picker.h / 2.0 - 1.5, 3.0, t.background);
+            }
+        } else if t.ornate {
             c.rounded(picker, 6.0, t.accent, Some(t.text));
             c.rounded(
                 Rect::new(picker.x + 3.0, picker.y + 3.0, picker.w - 6.0, picker.h - 6.0),
@@ -1047,6 +1196,9 @@ impl View<'_> {
             );
         } else {
             self.pill(c, t, picker, false);
+            if t.wave {
+                c.rounded(picker, 12.5, 0, Some(with_alpha(t.accent, 140)));
+            }
         }
         c.headphones(picker.x + 10.0, picker.y + 5.0, ink);
         // Shrink long device names a little before falling back to an ellipsis.
@@ -1078,7 +1230,8 @@ impl View<'_> {
             15.0,
             if t.ornate { t.accent } else { t.text },
         );
-        let slider = Rect::new(52.0, row - 15.0, w - 120.0, 30.0);
+        let extra = if t.wave || t.pirate { 46.0 } else { 0.0 };
+        let slider = Rect::new(52.0, row - 15.0, w - 120.0 - extra, 30.0);
         Self::slider(
             c,
             t,
@@ -1091,11 +1244,24 @@ impl View<'_> {
             rect: slider,
             action: Action::Volume(slider),
         });
-        let mute = Rect::new(w - 54.0, row - 15.0, 30.0, 30.0);
-        self.pill(c, t, mute, self.data.audio.muted);
+        let mute = Rect::new(w - 54.0 - extra, row - 15.0, 30.0 + extra, 30.0);
+        if t.wave || t.pirate {
+            let fill = if self.data.audio.muted { 56 } else { 22 };
+            c.rounded(mute, 8.0, with_alpha(t.text, fill), Some(with_alpha(t.text, 60)));
+            c.text(
+                "Mute",
+                Rect::new(mute.x + 28.0, mute.y, mute.w - 30.0, mute.h),
+                12.5,
+                t.text,
+                true,
+                true,
+            );
+        } else {
+            self.pill(c, t, mute, self.data.audio.muted);
+        }
         c.icon(
             '\u{e74f}',
-            mute,
+            Rect::new(mute.x, mute.y, 30.0, mute.h),
             13.0,
             if self.data.audio.muted {
                 t.danger
@@ -2277,6 +2443,103 @@ fn inbox_art(c: &Canvas, x: f32, y: f32) {
     c.circle(x + 7.0, y - 30.0, 18.0, 0xff9bd8f8);
     c.line(x + 12.0, y - 21.0, x + 15.0, y - 18.0, 1.8, 0xff14222c);
     c.line(x + 15.0, y - 18.0, x + 20.0, y - 24.0, 1.8, 0xff14222c);
+}
+
+/// Ship's wheel: a rim with eight handled spokes.
+fn wheel(c: &Canvas, x: f32, y: f32, r: f32, color: u32) {
+    for i in 0..8 {
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let (tx, ty) = (x + cos * r * 1.3, y + sin * r * 1.3);
+        c.line(x, y, tx, ty, (r * 0.16).max(1.0), color);
+        c.circle(tx - r * 0.13, ty - r * 0.13, r * 0.26, color);
+    }
+    c.ring(x, y, r, r, 0.0, (r * 0.18).max(1.2), color);
+    c.circle(x - r * 0.22, y - r * 0.22, r * 0.44, color);
+}
+
+/// Eight-pointed compass rose of radius `r`.
+fn compass(c: &Canvas, x: f32, y: f32, r: f32, color: u32) {
+    for i in 0..8 {
+        let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+        let length = if i % 2 == 0 { r } else { r * 0.78 };
+        let at = |a: f32, d: f32| (x + a.cos() * d, y + a.sin() * d);
+        c.polygon(&[at(angle, length), at(angle + 0.3, r * 0.45), at(angle - 0.3, r * 0.45)], color);
+    }
+    c.ring(x, y, r * 0.62, r * 0.62, 0.0, 1.4, color);
+    c.circle(x - r * 0.12, y - r * 0.12, r * 0.24, color);
+}
+
+fn anchor(c: &Canvas, x: f32, y: f32, size: f32, color: u32) {
+    let h = size / 2.0;
+    let width = (size * 0.13).max(1.0);
+    c.ring(x, y - h * 0.8, h * 0.25, h * 0.25, 0.0, width, color);
+    c.line(x, y - h * 0.55, x, y + h, width, color);
+    c.line(x - h * 0.5, y - h * 0.25, x + h * 0.5, y - h * 0.25, width, color);
+    c.arc(x, y + h * 0.2, h * 0.8, 15.0, 150.0, width, color);
+}
+
+/// Brass plates on the four corners of a card.
+fn brackets(c: &Canvas, r: Rect, color: u32) {
+    for (x, sx) in [(r.x, 1.0), (r.x + r.w, -1.0)] {
+        for (y, sy) in [(r.y, 1.0), (r.y + r.h, -1.0)] {
+            let at = |dx: f32, dy: f32| (x + sx * dx, y + sy * dy);
+            c.polygon(&[at(1.0, 5.0), at(5.0, 1.0), at(21.0, 1.0), at(17.0, 6.0), at(9.0, 7.0), at(6.0, 17.0), at(1.0, 21.0)], color);
+            let (px, py) = at(6.0, 6.0);
+            c.circle(px - 1.5, py - 1.5, 3.0, 0xff4a3220);
+        }
+    }
+}
+
+/// Two rows of curling waves.
+fn sea(c: &Canvas, x: f32, y: f32, width: f32, color: u32) {
+    for (row, shift) in [(0.0, 0.0), (7.0, 9.0)] {
+        let mut at = x + shift;
+        while at + 18.0 <= x + width {
+            c.arc(at + 9.0, y + row, 9.0, 200.0, 140.0, 1.2, color);
+            c.arc(at + 13.0, y + row - 3.0, 3.0, 180.0, 220.0, 1.0, color);
+            at += 18.0;
+        }
+    }
+}
+
+const VIOLET: u32 = 0xff9d8cf5;
+
+/// A butterfly seen from above, `size` being the span of one upper wing.
+fn butterfly(c: &Canvas, x: f32, y: f32, size: f32, color: u32) {
+    for side in [-1.0, 1.0] {
+        let point = |px: f32, py: f32| (x + px * size * side, y + py * size);
+        let upper = [point(0.08, -0.05), point(0.55, -0.72), point(1.0, -0.8), point(0.9, -0.28), point(0.55, 0.05)];
+        let lower = [point(0.08, 0.05), point(0.62, 0.14), point(0.68, 0.52), point(0.36, 0.72)];
+        for wing in [&upper[..], &lower[..]] {
+            c.polygon(wing, with_alpha(color, 120));
+            for (i, from) in wing.iter().enumerate() {
+                let to = wing[(i + 1) % wing.len()];
+                c.line(from.0, from.1, to.0, to.1, 0.8, color);
+            }
+        }
+        let tip = point(0.3, -0.7);
+        c.line(x, y - size * 0.3, tip.0, tip.1, 0.6, color);
+    }
+    c.line(x, y - size * 0.3, x, y + size * 0.42, 1.2, color);
+}
+
+/// Five little sound bars centred on `y`.
+fn wave_bars(c: &Canvas, x: f32, y: f32, color: u32) {
+    for (i, h) in [6.0, 12.0, 18.0, 10.0, 6.0].into_iter().enumerate() {
+        c.rounded(Rect::new(x + i as f32 * 3.8, y - h / 2.0, 2.2, h), 1.1, color, None);
+    }
+}
+
+/// Decorative sound trace behind the seek bar, fading from cyan to violet.
+fn waveform(c: &Canvas, r: Rect, color: u32) {
+    let middle = r.y + r.h / 2.0;
+    let count = (r.w / 3.0) as usize;
+    for i in 0..count {
+        let n = i as f32;
+        let h = 1.5 + 17.0 * ((n * 0.73).sin() * (n * 0.11 + 1.3).sin()).abs();
+        let tone = if i * 2 < count { color } else { VIOLET };
+        c.line(r.x + n * 3.0, middle - h / 2.0, r.x + n * 3.0, middle + h / 2.0, 0.8, with_alpha(tone, 110));
+    }
 }
 
 /// Four-pointed star.

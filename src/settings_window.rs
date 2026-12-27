@@ -47,7 +47,9 @@ const COLOR_DANGER: u32 = 0xffef697c;
 const EDIT_BG_COLORREF: u32 = 0x001e140f;
 const EDIT_TEXT_COLORREF: u32 = 0x00faf4ee;
 
-const THEMES: [&str; 5] = ["OLED", "Shorekeeper", "Red Rose", "Genshin", "Custom"];
+const THEMES: [&str; 7] = [
+    "OLED", "Shorekeeper", "Red Rose", "Genshin", "WuWa", "One Piece", "Custom",
+];
 const MOTION_STYLES: [(&str, &str); 3] = [
     ("Spring", "Lively bounce"),
     ("Smooth", "Silky ease"),
@@ -73,6 +75,7 @@ enum ToggleId {
     LiveGradient,
     FollowMonitor,
     HideFullscreen,
+    AutoHide,
     ExpandOnEvent,
     Startup,
     Media,
@@ -898,6 +901,7 @@ impl Dialog {
             13 => settings.gaming_overlay,
             14 => settings.lyrics_enabled,
             15 => settings.notifications,
+            16 => settings.auto_hide,
             _ => false,
         }
     }
@@ -907,6 +911,7 @@ impl Dialog {
             ToggleId::LiveGradient => &mut self.settings.live_gradient,
             ToggleId::FollowMonitor => &mut self.settings.follow_monitor,
             ToggleId::HideFullscreen => &mut self.settings.hide_fullscreen,
+            ToggleId::AutoHide => &mut self.settings.auto_hide,
             ToggleId::ExpandOnEvent => &mut self.settings.expand_on_event,
             ToggleId::Startup => &mut self.settings.startup_enabled,
             ToggleId::Media => &mut self.settings.media,
@@ -939,6 +944,7 @@ impl Dialog {
             ToggleId::GamingOverlay => 13,
             ToggleId::LyricsEnabled => 14,
             ToggleId::Notifications => 15,
+            ToggleId::AutoHide => 16,
         }
     }
 
@@ -1260,9 +1266,9 @@ impl Dialog {
             true,
             false,
         );
-        let cw = (548.0 - 8.0 * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
+        let cw = (548.0 - 6.0 * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
         for (i, theme_name) in THEMES.iter().enumerate() {
-            let rect = Rect::new(212.0 + i as f32 * (cw + 8.0), 192.0, cw, 64.0);
+            let rect = Rect::new(212.0 + i as f32 * (cw + 6.0), 192.0, cw, 64.0);
             let active = self.settings.theme == *theme_name;
             let key = 2010 + i as u32;
             let hover = self.hover(key, rect);
@@ -1290,8 +1296,8 @@ impl Dialog {
             c.circle(rect.x + 24.0, rect.y + 14.0, 14.0, t.accent);
             c.text(
                 theme_name,
-                Rect::new(rect.x + 12.0, rect.y + 34.0, rect.w - 24.0, 22.0),
-                12.5,
+                Rect::new(rect.x + 3.0, rect.y + 34.0, rect.w - 4.0, 22.0),
+                10.5,
                 if active { accent } else { TEXT_MAIN },
                 active,
                 false,
@@ -1548,14 +1554,19 @@ impl Dialog {
                 "Launch Dynamo automatically on sign-in",
                 ToggleId::Startup,
             ),
+            (
+                "Auto hide",
+                "Fade away; touch top edge to show",
+                ToggleId::AutoHide,
+            ),
         ];
         for (i, (label, sub, id)) in toggles.into_iter().enumerate() {
             let x = 212.0 + (i % 2) as f32 * 279.0;
-            let y = 344.0 + (i / 2) as f32 * 82.0;
+            let y = 342.0 + (i / 2) as f32 * 62.0;
             self.draw_toggle_card(
                 c,
                 hits,
-                Rect::new(x, y, 269.0, 72.0),
+                Rect::new(x, y, 269.0, 56.0),
                 label,
                 Some(sub),
                 id,

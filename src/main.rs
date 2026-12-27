@@ -54,6 +54,7 @@ const TICK: usize = 1;
 const GAME_HOTKEY: i32 = 20;
 const GAME_HOTKEY_ROW: i32 = 21;
 const EXPAND_TIME: Duration = Duration::from_secs(6);
+const AUTO_HIDE_DELAY: Duration = Duration::from_millis(1500);
 /// Animation frames are paced to the monitor refresh rate, never above this.
 const MAX_FPS: u32 = 300;
 /// Interval of the backstop WM_TIMER while frames are driven by the high-resolution timer.
@@ -243,6 +244,8 @@ struct App {
     hover_weights: HashMap<u64, f32>,
     eq_bars: [f32; 4],
     last_hover: Instant,
+    /// Last time something kept an auto-hiding island on screen.
+    last_active: Instant,
     event_until: Instant,
     pointer: (f32, f32),
     pointer_inside: bool,
@@ -326,6 +329,7 @@ impl App {
             hover_weights: HashMap::new(),
             eq_bars: [0.25, 0.55, 0.35, 0.45],
             last_hover: now - Duration::from_secs(10),
+            last_active: now,
             event_until: now,
             pointer: (-1.0, -1.0),
             pointer_inside: false,
@@ -740,6 +744,10 @@ impl App {
                 self.visible = false;
                 self.renderer.release_surface();
             }
+            // An auto-hiding island must not flash back once this reason passes.
+            if self.settings.auto_hide {
+                self.opacity = 0.0;
+            }
             self.fast = false;
             self.set_interval(250);
             return;
@@ -748,14 +756,38 @@ impl App {
             && self.page == Page::Calls
             && self.data.calls.iter().any(|call| call.incoming);
         let expanded = gaming
-            || (self.view().lyrics_panel() && self.page == Page::Now && self.data.media.playing)
+            || (!self.settings.auto_hide
+                && self.view().lyrics_panel()
+                && self.page == Page::Now
+                && self.data.media.playing)
             || self.drag_slider.is_some()
             || self.drag_seek.is_some()
             || inside
             || now.duration_since(self.last_hover) < Duration::from_millis(150)
             || now < self.event_until
             || incoming;
-        let opacity_target = if expanded || self.view().inline_lyrics() {
+        // While hidden only the very top screen edge reveals it; once shown, the strip
+        // down to the island keeps it there.
+        let at_top_edge = self.settings.auto_hide && {
+            let half = (self.width.max(220.0) * scale / 2.0) as i32;
+            let middle = (info.rcWork.left + info.rcWork.right) / 2;
+            let bottom = if self.visible {
+                self.rect.bottom
+            } else {
+                info.rcMonitor.top + 2
+            };
+            (cursor.x - middle).abs() <= half
+                && cursor.y >= info.rcMonitor.top
+                && cursor.y < bottom
+        };
+        if expanded || at_top_edge || !self.data.calls.is_empty() {
+            self.last_active = now;
+        }
+        let hidden =
+            self.settings.auto_hide && now.duration_since(self.last_active) > AUTO_HIDE_DELAY;
+        let opacity_target = if hidden {
+            0.0
+        } else if expanded || self.view().inline_lyrics() {
             255.0
         } else {
             self.settings.idle_opacity as f32 * 2.55
@@ -764,6 +796,18 @@ impl App {
         self.opacity += (opacity_target - self.opacity) * (dt * 12.0).clamp(0.0, 1.0);
         if (self.opacity - opacity_target).abs() < 0.5 {
             self.opacity = opacity_target;
+        }
+        if hidden && self.opacity == 0.0 {
+            if self.visible {
+                unsafe {
+                    ShowWindow(self.hwnd, SW_HIDE);
+                }
+                self.visible = false;
+                self.renderer.release_surface();
+            }
+            self.fast = false;
+            self.set_interval(100);
+            return;
         }
         let fading = (self.opacity - opacity_target).abs() > 0.0;
         if (self.opacity - previous_opacity).abs() > 0.1 {

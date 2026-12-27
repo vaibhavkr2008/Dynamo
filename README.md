@@ -7,7 +7,7 @@ Media, lyrics, notifications, calls, battery, timers, and a gaming overlay in on
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)
 ![Language](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.3.5-8A2BE2)
+![Version](https://img.shields.io/badge/version-0.3.6-8A2BE2)
 ![Portable](https://img.shields.io/badge/install-none%20(portable)-2EA043)
 
 [**Download Island.exe**](Island.exe) · [Features](#-features) · [Settings](#-settings) · [Build](#-build-from-source) · [Privacy](#-privacy)
@@ -40,7 +40,7 @@ Dynamo is a single portable `Island.exe`. It has no installer, no runtime, and n
 | ⏱️ **Tools** | Download progress, countdown timer, stopwatch |
 | 📞 **Calls** | WhatsApp, Discord, Teams, and Telegram detection and controls, with caller name and avatar when available |
 | 🚀 **Shortcuts** | Pinned apps with icons and paging. Add them from the built-in file picker |
-| 🖥️ **Smart placement** | Follows the active monitor, hides over fullscreen apps, and dodges floating call windows |
+| 🖥️ **Smart placement** | Follows the active monitor, optional auto-hide (touch the top edge to bring it back), hides over fullscreen apps, and dodges floating call windows |
 | 🎮 **Gaming overlay** | FPS, frame time, 1% low, CPU, RAM, and AMD GPU load, power, temperature, and clock |
 
 To pin an accessory's battery, click the charge indicator or open **Tools → Headset & devices**.
@@ -51,7 +51,7 @@ A dark, tabbed window with a live preview of the island. Preferences are saved t
 
 | Category | Options |
 | --- | --- |
-| **Themes** | OLED, animated Shorekeeper and Red Rose gradients, ornate Genshin style, custom color pickers |
+| **Themes** | OLED, animated Shorekeeper and Red Rose gradients, ornate Genshin, resonant WuWa and pirate One Piece styles, custom color pickers |
 | **Motion** | Spring, smooth, or crisp styles, plus animation speed |
 | **Scale** | UI and text size |
 | **Opacity** | Idle opacity (100% turns dimming off) |
