@@ -279,6 +279,8 @@ struct App {
     game_opened: Instant,
     picker_open: bool,
     opacity: f32,
+    /// Notifications without an arrival time that were cleared this session.
+    cleared_unknown: Vec<(String, u64)>,
 }
 
 impl App {
@@ -356,6 +358,7 @@ impl App {
             game_opened: now,
             picker_open: false,
             opacity: 255.0,
+            cleared_unknown: Vec::new(),
         }
     }
 
@@ -423,7 +426,8 @@ impl App {
         }
     }
 
-    fn update_snapshot(&mut self, next: Snapshot) {
+    fn update_snapshot(&mut self, mut next: Snapshot) {
+        self.filter_cleared(&mut next.notifications);
         if self.has_snapshot {
             let new_call = next.calls.iter().any(|call| {
                 !self.data.calls.iter().any(|old| {
@@ -958,6 +962,42 @@ impl App {
             + (self.lyric_index as f32 - self.lyric_from) * (1.0 - (1.0 - progress).powi(3));
     }
 
+    fn filter_cleared(&self, notices: &mut Vec<notifications::Notice>) {
+        let cleared_at = self.settings.inbox_cleared_at;
+        notices.retain(|n| {
+            if n.arrival == 0 {
+                !self
+                    .cleared_unknown
+                    .iter()
+                    .any(|(app_id, id)| *app_id == n.app_id && *id == n.id)
+            } else {
+                n.arrival > cleared_at
+            }
+        });
+    }
+
+    /// Hides every notification currently in the inbox. Windows' own notification
+    /// history is left untouched; newer notifications still appear.
+    fn clear_inbox(&mut self) {
+        let newest = self
+            .data
+            .notifications
+            .iter()
+            .map(|n| n.arrival)
+            .max()
+            .unwrap_or(0);
+        self.settings.inbox_cleared_at = self.settings.inbox_cleared_at.max(newest);
+        for n in self.data.notifications.iter().filter(|n| n.arrival == 0) {
+            self.cleared_unknown.push((n.app_id.clone(), n.id));
+        }
+        self.data.notifications.clear();
+        self.page_index = 0;
+        if let Err(error) = self.settings.save() {
+            self.data.message = format!("Unable to save inbox state · {error}");
+        }
+        self.dirty = true;
+    }
+
     fn set_lyric_index(&mut self, index: usize, now: Instant) {
         let from = self.lyric_scroll;
         self.lyric_from = if (index as f32 - from).abs() > 4.0 {
@@ -1198,6 +1238,7 @@ impl App {
                 self.event_until = Instant::now() + EXPAND_TIME;
             }
             Action::GameToggle => self.toggle_game(),
+            Action::ClearInbox => self.clear_inbox(),
             Action::NotificationAccess => {
                 self.notification_request = UserNotificationListener::Current()
                     .and_then(|listener| listener.RequestAccessAsync())
@@ -1725,7 +1766,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     _ => {}
                 },
                 settings_window::SETTINGS_CHANGED => {
+                    let cleared_at = app.settings.inbox_cleared_at;
                     app.settings = *Box::from_raw(lp as *mut Settings);
+                    app.settings.inbox_cleared_at = app.settings.inbox_cleared_at.max(cleared_at);
                     if !app.settings.timer {
                         app.timer = Countdown::default();
                         app.stopwatch = Stopwatch::default();

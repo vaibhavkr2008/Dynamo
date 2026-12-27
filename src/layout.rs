@@ -44,6 +44,7 @@ pub enum Action {
     LyricStep(i32),
     LyricOffset(i32),
     GameToggle,
+    ClearInbox,
 }
 
 pub struct Hit {
@@ -171,13 +172,7 @@ impl View<'_> {
                 if self.data.notifications.is_empty() {
                     254.0
                 } else {
-                    Self::HEADER
-                        + self.rows(self.data.notifications.len(), 3) as f32 * 76.0
-                        + if self.data.notifications.len() > 3 {
-                            42.0
-                        } else {
-                            14.0
-                        }
+                    Self::HEADER + self.rows(self.data.notifications.len(), 3) as f32 * 76.0 + 42.0
                 }
             }
             Page::Tools => {
@@ -1174,14 +1169,50 @@ impl View<'_> {
                 action: Action::Notice(n.app_id.clone()),
             });
         }
-        self.pager(
+        let y = Self::HEADER + self.rows(notices.len(), 3) as f32 * 76.0;
+        if pages > 1 {
+            if page > 0 {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(15.0, y, 44.0, 29.0),
+                    "‹",
+                    Action::Step(-1),
+                    false,
+                    None,
+                );
+            }
+            c.text(
+                &format!("{} / {}", page + 1, pages),
+                Rect::new(59.0, y, 64.0, 29.0),
+                12.0,
+                t.muted,
+                false,
+                true,
+            );
+            if page + 1 < pages {
+                self.button(
+                    c,
+                    t,
+                    hits,
+                    Rect::new(123.0, y, 44.0, 29.0),
+                    "›",
+                    Action::Step(1),
+                    false,
+                    None,
+                );
+            }
+        }
+        self.button(
             c,
             t,
             hits,
-            w,
-            Self::HEADER + self.rows(notices.len(), 3) as f32 * 76.0,
-            page,
-            pages,
+            Rect::new(w - 115.0, y, 100.0, 29.0),
+            "Clear all",
+            Action::ClearInbox,
+            false,
+            None,
         );
     }
 

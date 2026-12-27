@@ -34,6 +34,8 @@ pub struct Settings {
     pub timer: bool,
     pub pinned: Vec<Shortcut>,
     pub timer_minutes: u32,
+    /// Arrival time (Windows FILETIME) of the newest notification cleared from the inbox.
+    pub inbox_cleared_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ impl Default for Settings {
                 },
             ],
             timer_minutes: 25,
+            inbox_cleared_at: 0,
         }
     }
 }
